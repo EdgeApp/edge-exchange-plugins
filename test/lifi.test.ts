@@ -19,6 +19,7 @@ import { makeLifiPlugin } from '../src/swap/defi/lifi'
 const HYPERCORE_USDC = '0x6d1e7cde53ba9467b783cb7c530ce054'
 const HYPERCORE_HYPE = '0x0d01dc56dcaaca66ad901c959b4011ec'
 const ARBITRUM_USDC = '0xaf88d065e77c8cc2239327c5edb3a432268e5831'
+const SOLANA_USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
 
 const makeFakeWallet = (
   pluginId: string,
@@ -1083,6 +1084,115 @@ describe('lifi HyperCore', function () {
     await quote.approve()
     assert.equal(relayBodies.length, 1)
     assert.equal(saved.length, 1)
+  })
+})
+
+describe('lifi Solana', function () {
+  it('targets an address that costs no rent', async function () {
+    const SOLANA_ADDRESS = '9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM'
+    const spends: Array<Partial<EdgeSpendInfo>> = []
+    const currencyInfo = {
+      pluginId: 'solana',
+      currencyCode: 'SOL',
+      denominations: [{ name: 'SOL', multiplier: '1000000000' }]
+    }
+    const solanaWallet = ({
+      id: 'solana-wallet',
+      currencyInfo,
+      currencyConfig: {
+        currencyInfo,
+        allTokens: { [SOLANA_USDC]: makeToken('USDC', SOLANA_USDC) }
+      },
+      async getAddresses() {
+        return [{ addressType: 'publicAddress', publicAddress: SOLANA_ADDRESS }]
+      },
+      async makeSpend(spendInfo: EdgeSpendInfo) {
+        const { skipChecks, spendTargets } = spendInfo
+        spends.push({ skipChecks, spendTargets })
+        return ({
+          networkFees: [],
+          networkFee: '0',
+          savedAction: spendInfo.savedAction
+        } as unknown) as EdgeTransaction
+      }
+    } as unknown) as EdgeCurrencyWallet
+
+    const estimate = {
+      fromAmount: '7000000',
+      toAmount: '6900000',
+      toAmountMin: '6800000',
+      approvalAddress: '0x0000000000000000000000000000000000000000',
+      executionDuration: 1
+    }
+    const plugin = makeLifiPlugin(({
+      io: {
+        fetchCors: async (uri: string) =>
+          uri.includes('v1/quote?')
+            ? {
+                ok: true,
+                status: 200,
+                json: async () => ({
+                  id: 'step-id',
+                  type: 'lifi',
+                  action: {
+                    fromToken: { address: SOLANA_USDC, decimals: 6 },
+                    toToken: {
+                      address: `${HYPERCORE_USDC}00000000`,
+                      decimals: 8
+                    }
+                  },
+                  estimate,
+                  includedSteps: [
+                    {
+                      estimate,
+                      toolDetails: { name: 'Mayan (Swift)' }
+                    }
+                  ],
+                  transactionRequest: { data: 'AQ==' }
+                })
+              }
+            : { ok: false, status: 400, text: async () => 'test' }
+      },
+      initOptions: {},
+      log: Object.assign(() => {}, { warn() {} })
+    } as unknown) as EdgeCorePluginOptions)
+
+    const quoteFrom = async (fromTokenId: string | null): Promise<void> => {
+      await plugin.fetchSwapQuote(
+        {
+          fromWallet: solanaWallet,
+          fromTokenId,
+          toWallet: hyperCoreWallet,
+          toTokenId: 'usdc',
+          nativeAmount: '7000000',
+          quoteFor: 'from'
+        },
+        undefined,
+        { infoPayload: {} }
+      )
+    }
+    await quoteFrom(SOLANA_USDC)
+    await quoteFrom(null)
+    assert.deepEqual(spends, [
+      // The engine charges rent for a target without a token account. Ours has
+      // one, but the engine only takes our own address without its checks:
+      {
+        skipChecks: true,
+        spendTargets: [
+          { nativeAmount: '7000000', publicAddress: SOLANA_ADDRESS }
+        ]
+      },
+      // Native SOL needs no token account, so the system program stands in:
+      {
+        skipChecks: false,
+        spendTargets: [
+          {
+            nativeAmount: '7000000',
+            publicAddress: '11111111111111111111111111111111'
+          }
+        ]
+      }
+    ])
   })
 })
 

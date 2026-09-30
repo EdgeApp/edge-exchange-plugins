@@ -211,6 +211,9 @@ const asTransactionRequest = asObject({
   gasLimit: asString // '0x08a3df'
 })
 
+/** Stands in as the spend target of a native SOL source. */
+const SOLANA_SYSTEM_PROGRAM_ID = '11111111111111111111111111111111'
+
 const asTransactionRequestSolana = asObject({
   data: asString
 })
@@ -220,7 +223,6 @@ const asTransactionRequestSui = asObject({
 })
 
 const asIncludedStep = asObject({
-  estimate: asOptional(asEstimate),
   toolDetails: asObject({
     name: asString
   })
@@ -921,11 +923,13 @@ export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     let spendInfo: EdgeSpendInfo
     switch (fromWallet.currencyInfo.pluginId) {
       case 'solana': {
-        const publicAddress = includedSteps[0].estimate?.approvalAddress
-        if (publicAddress == null) {
-          log.warn(`LI.FI: no public address in quote ${quote.id}`)
-          throw new SwapCurrencyError(swapInfo, request)
-        }
+        // The engine executes the prebuilt transaction, and uses the spend
+        // target only to price the spend and check balances. It charges rent
+        // for a target without a token account, so a token targets our own
+        // address, which has one:
+        const publicAddress = sendingToken
+          ? fromAddress
+          : SOLANA_SYSTEM_PROGRAM_ID
         const { data } = asTransactionRequestSolana(transactionRequestRaw)
 
         spendInfo = {
@@ -937,6 +941,9 @@ export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
             }
           ],
           otherParams: { unsignedTx: data },
+          // The engine refuses our own address otherwise. It still checks the
+          // token and SOL balances:
+          skipChecks: sendingToken,
           memos: [],
           networkFeeOption: 'high',
           assetAction: {
