@@ -1,8 +1,10 @@
-import { add, div, mul, sub } from 'biggystring'
+import { add, div, eq, gt, mul, sub } from 'biggystring'
 import {
+  asMaybeInsufficientFundsError,
   EdgeAssetActionType,
   EdgeCurrencyInfo,
   EdgeCurrencyWallet,
+  EdgeMetadata,
   EdgeSpendInfo,
   EdgeSwapApproveOptions,
   EdgeSwapInfo,
@@ -58,6 +60,19 @@ export type SwapOrder = SwapOrderInner & {
   preTxs?: EdgeTransaction[]
   request: EdgeSwapRequestPlugin
   swapInfo: EdgeSwapInfo
+}
+
+/** Puts a swap's own notes ahead of any notes the metadata has. */
+export const addSwapNotes = (
+  metadata: EdgeMetadata,
+  swapNotes?: string
+): EdgeMetadata => {
+  if (swapNotes == null) return metadata
+  const { notes } = metadata
+  return {
+    ...metadata,
+    notes: notes != null ? `${swapNotes}\n\n${notes}` : swapNotes
+  }
 }
 
 export async function makeSwapPluginQuote(
@@ -139,16 +154,6 @@ export async function makeSwapPluginQuote(
     )
   }
 
-  let nativeAmount =
-    tx.parentNetworkFee != null ? tx.parentNetworkFee : tx.networkFee
-
-  for (const preTx of preTxs) {
-    nativeAmount = add(
-      nativeAmount,
-      preTx.parentNetworkFee != null ? preTx.parentNetworkFee : preTx.networkFee
-    )
-  }
-
   const out: EdgeSwapQuote = {
     canBePartial,
     expirationDate,
@@ -156,11 +161,7 @@ export async function makeSwapPluginQuote(
     isEstimate,
     maxFulfillmentSeconds,
     minReceiveAmount,
-    networkFee: {
-      currencyCode: fromWallet.currencyInfo.currencyCode,
-      nativeAmount,
-      tokenId: null
-    },
+    networkFee: getSwapNetworkFee(fromWallet, [...preTxs, tx]),
     pluginId: swapInfo.pluginId,
     request,
     swapInfo,
@@ -173,12 +174,10 @@ export async function makeSwapPluginQuote(
         )
         await fromWallet.saveTx(broadcastedTransaction)
       }
-      tx.metadata = { ...(opts?.metadata ?? {}), ...tx.metadata }
-      if (metadataNotes != null) {
-        tx.metadata.notes =
-          metadataNotes +
-          (tx.metadata.notes != null ? `\n\n${tx.metadata.notes}` : '')
-      }
+      tx.metadata = addSwapNotes(
+        { ...(opts?.metadata ?? {}), ...tx.metadata },
+        metadataNotes
+      )
 
       const signedTransaction = await fromWallet.signTx(tx)
       const broadcastedTransaction = await fromWallet.broadcastTx(
@@ -234,6 +233,62 @@ export async function makeSwapPluginQuote(
   return out
 }
 
+/**
+ * Totals the network fees of a swap's transactions. Fees normally come
+ * out of the parent currency, but some chains charge them in a token
+ * (such as the HyperCore account activation fee), which the transactions
+ * report through `networkFees`. A quote shows one fee, so this never adds
+ * amounts of different assets: the parent currency's total wins, then the
+ * first token's.
+ */
+export function getSwapNetworkFee(
+  wallet: EdgeCurrencyWallet,
+  txs: EdgeTransaction[]
+): EdgeSwapQuote['networkFee'] {
+  let parentTotal = '0'
+  const tokenTotals = new Map<string, string>()
+  for (const tx of txs) {
+    // Transactions from `otherMethods.makeTx` may predate `networkFees`:
+    const { networkFee, networkFees = [], parentNetworkFee } = tx
+    let paidInToken = false
+    let parentFee = '0'
+    for (const { nativeAmount, tokenId } of networkFees) {
+      if (tokenId == null) {
+        parentFee = add(parentFee, nativeAmount)
+      } else if (gt(nativeAmount, '0')) {
+        paidInToken = true
+        tokenTotals.set(
+          tokenId,
+          add(tokenTotals.get(tokenId) ?? '0', nativeAmount)
+        )
+      }
+    }
+    parentTotal = add(
+      parentTotal,
+      parentNetworkFee ?? (paidInToken ? parentFee : networkFee)
+    )
+  }
+
+  if (eq(parentTotal, '0')) {
+    for (const [tokenId, nativeAmount] of tokenTotals) {
+      const token = wallet.currencyConfig.allTokens[tokenId]
+      if (token == null) {
+        // Without the token's code the quote has no way to show this fee:
+        console.warn(
+          `Swap fee of ${nativeAmount} is in unknown token ${tokenId} on ${wallet.currencyInfo.pluginId}`
+        )
+        continue
+      }
+      return { currencyCode: token.currencyCode, nativeAmount, tokenId }
+    }
+  }
+  return {
+    currencyCode: wallet.currencyInfo.currencyCode,
+    nativeAmount: parentTotal,
+    tokenId: null
+  }
+}
+
 export const getMaxSwappable = async <T extends any[]>(
   fetchSwap: (request: EdgeSwapRequestPlugin, ...args: T) => Promise<SwapOrder>,
   request: EdgeSwapRequestPlugin,
@@ -286,6 +341,41 @@ export const getMaxSwappable = async <T extends any[]>(
     }
     requestCopy.nativeAmount = maxAmount
     return requestCopy
+  }
+}
+
+/**
+ * Answers a max request for an asset that does not pay its own chain's gas, by
+ * quoting its whole balance. Some transfers still charge a fee in the asset
+ * they send (such as the HyperCore account activation fee). The engine names
+ * that fee when the balance cannot cover it, so this then quotes what is left.
+ */
+export const quoteFullBalance = async (
+  fetchQuote: (request: EdgeSwapRequestPlugin) => Promise<EdgeSwapQuote>,
+  request: EdgeSwapRequestPlugin
+): Promise<EdgeSwapQuote> => {
+  const { fromTokenId, fromWallet } = request
+  const balance = fromWallet.balanceMap.get(fromTokenId) ?? '0'
+  const fullRequest: EdgeSwapRequestPlugin = {
+    ...request,
+    nativeAmount: balance,
+    quoteFor: 'from'
+  }
+  try {
+    return await fetchQuote(fullRequest)
+  } catch (error: unknown) {
+    const fundsError = asMaybeInsufficientFundsError(error)
+    if (
+      fundsError?.networkFee == null ||
+      fundsError.tokenId !== fromTokenId ||
+      !gt(balance, fundsError.networkFee)
+    ) {
+      throw error
+    }
+    return await fetchQuote({
+      ...fullRequest,
+      nativeAmount: sub(balance, fundsError.networkFee)
+    })
   }
 }
 
