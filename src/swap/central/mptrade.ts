@@ -1,7 +1,8 @@
-import { ceil, floor, gt, lt, mul } from 'biggystring'
+import { ceil, eq, floor, gt, lt, mul } from 'biggystring'
 import {
   asArray,
   asBoolean,
+  asEither,
   asMaybe,
   asNumber,
   asObject,
@@ -12,12 +13,14 @@ import {
 } from 'cleaners'
 import {
   EdgeCorePluginOptions,
+  EdgeCurrencyWallet,
   EdgeMemo,
   EdgeSpendInfo,
   EdgeSwapInfo,
   EdgeSwapPlugin,
   EdgeSwapQuote,
   EdgeSwapRequest,
+  EdgeTokenId,
   EdgeTransaction,
   JsonObject,
   SwapAboveLimitError,
@@ -29,9 +32,12 @@ import {
 import { mptrade as mptradeMapping } from '../../mappings/mptrade'
 import {
   checkInvalidTokenIds,
+  checkWhitelistedMainnetCodes,
+  getCurrencyMultiplier,
   getMaxSwappable,
   makeSwapPluginQuote,
   mapToStringMap,
+  quoteFullBalance,
   SwapOrder
 } from '../../util/swapHelpers'
 import {
@@ -147,6 +153,13 @@ const MAJOR_CURRENCY_CODES = new Set([
 // runs, so a transient failure is worth retrying, but `approve` waits on this
 // budget, so it stays under four seconds.
 const REGISTER_RETRY_DELAYS_MS = [250, 500, 1000, 2000]
+// The HyperCore engine reports a stand-in txid while the ledger hash of a send
+// is unknown, and puts the hash in the transaction's `explorerPath` later.
+const HYPERCORE_STAND_IN_PREFIX = 'hypercore-nonce-'
+const HYPERCORE_HASH_POLL_MS = 3000
+const HYPERCORE_HASH_TIMEOUT_MS = 60000
+// How far a send's ledger date may lie from the date the wallet gave it.
+const HYPERCORE_DATE_MARGIN_S = 24 * 60 * 60
 
 // MoonPay Trade explorer base for the saved swap action.
 const ORDER_URI = 'https://explorer.swaps.xyz/tx/'
@@ -158,6 +171,14 @@ const SOLANA_SYSTEM_PROGRAM_ID = '11111111111111111111111111111111'
 // Maps EdgeCurrencyPluginId -> MoonPay Trade numeric chainId (as a string).
 const MAINNET_CODE_TRANSCRIPTION: StringMap = mapToStringMap(mptradeMapping)
 
+const asHyperCoreHash = asObject({
+  explorerPath: (raw: unknown): string => {
+    const hash = asString(raw)
+    if (hash.trim() === '') throw new TypeError('Expected a transaction hash')
+    return hash
+  }
+})
+
 /**
  * The shape of `getAction`'s `tx` depends on the SOURCE chain's `vmId`, so each
  * one gets its own cleaner and its own spend builder:
@@ -168,6 +189,8 @@ const MAINNET_CODE_TRANSCRIPTION: StringMap = mapToStringMap(mptradeMapping)
  *   deserializes it out of `otherParams.unsignedTx`.
  * - `alt-vm`: a deposit address on the source chain, with `toExtra` carrying
  *   the memo/tag when that chain needs one.
+ * - `hypercore`: a Hyperliquid `sendAsset` user action paying a deposit
+ *   address from the spot balance, with `amount` as a decimal string.
  */
 const asMpTradeEvmTx = asObject({
   to: asString,
@@ -188,10 +211,20 @@ const asMpTradeAltVmTx = asObject({
   value: asString
 })
 
+const asMpTradeHyperCoreTx = asObject({
+  type: asValue('sendAsset'),
+  destination: asString,
+  sourceDex: asValue('spot'),
+  destinationDex: asString,
+  token: asString,
+  amount: asString
+})
+
 const asMpTradeAmount = asObject({
   amount: asString,
   address: asString,
-  isNative: asBoolean
+  isNative: asBoolean,
+  decimals: asOptional(asNumber)
 })
 
 /**
@@ -228,13 +261,22 @@ const asMpTradeAmountLimits = asObject({
 
 const asMpTradePath = asObject({
   chainId: asNumber,
+  /** Either `'all'` or the explicit list of destination tokens. */
+  tokens: asOptional(
+    asEither(asValue('all'), asArray(asObject({ address: asString }))),
+    'all'
+  ),
   supportsExactAmountIn: asOptional(asBoolean, true),
   amountLimits: asOptional(asMpTradeAmountLimits)
 })
 
-/** The source token's own limits, plus the decimals that scale them. */
+/**
+ * The source token's own limits, plus the decimals that scale them. The API
+ * leaves `decimals` out for tokens it holds no metadata for, as with every
+ * HyperCore source.
+ */
 const asMpTradeSrcToken = asObject({
-  decimals: asNumber,
+  decimals: asOptional(asNumber),
   minAmount: asOptional(asString),
   maxAmount: asOptional(asString)
 })
@@ -339,7 +381,7 @@ interface MpTradeRoute {
 }
 
 /** Source-chain VMs this plugin knows how to execute. */
-const SUPPORTED_VM_IDS = ['evm', 'solana', 'alt-vm']
+const SUPPORTED_VM_IDS = ['evm', 'solana', 'alt-vm', 'hypercore']
 
 /**
  * Context resolved from the swap request, passed to the pure spend-info
@@ -370,6 +412,8 @@ export interface MpTradeSpendContext {
  *   descriptive only.
  * - `alt-vm`: pay `tx.value` to the deposit address at `tx.to`, carrying
  *   `tx.toExtra` as the chain's memo when the route supplies one.
+ * - `hypercore`: pay `amountIn` to `tx.destination`, passing the destination
+ *   dex so the engine signs the same `sendAsset` the route describes.
  *
  * Pure and synchronous for testability.
  */
@@ -403,6 +447,13 @@ export const makeMpTradeSpendInfo = (
         ? SOLANA_SYSTEM_PROGRAM_ID
         : amountIn.address
       otherParams = { unsignedTx: tx.base64Tx }
+      break
+    }
+    case 'hypercore': {
+      const tx = asMpTradeHyperCoreTx(action.tx)
+      fromNativeAmount = amountIn.amount
+      publicAddress = tx.destination
+      otherParams = { destinationDex: tx.destinationDex }
       break
     }
     case 'alt-vm': {
@@ -610,6 +661,17 @@ const throwMpTradeError = (
   throw providerError
 }
 
+/** The base units in one whole unit of a wallet's asset. */
+const getMultiplier = (
+  wallet: EdgeCurrencyWallet,
+  tokenId: EdgeTokenId
+): string =>
+  getCurrencyMultiplier(
+    wallet.currencyInfo,
+    wallet.currencyConfig.allTokens,
+    tokenId
+  )
+
 export function makeMpTradeBasedPlugin(
   opts: EdgeCorePluginOptions,
   variant: MpTradeVariant
@@ -635,12 +697,14 @@ export function makeMpTradeBasedPlugin(
    * throwing would report a settled swap as failed.
    */
   const registerTx = async (txId: string, txHash: string): Promise<void> => {
-    let failure = 'unknown error'
+    let failure: unknown = 'unknown error'
+    let attempts = 0
     for (
       let attempt = 0;
       attempt <= REGISTER_RETRY_DELAYS_MS.length;
       ++attempt
     ) {
+      ++attempts
       if (attempt > 0) await snooze(REGISTER_RETRY_DELAYS_MS[attempt - 1])
       try {
         const response = await fetchCors(`${MPTRADE_API_URL}/registerTxs`, {
@@ -651,7 +715,8 @@ export function makeMpTradeBasedPlugin(
         // Status before body: a 5xx often answers with something that is not
         // JSON, and parsing first would bury the status in a parse error.
         if (!response.ok) {
-          failure = `status ${response.status}`
+          const text = await response.text()
+          failure = `status ${response.status} ${text.slice(0, 200)}`
           continue
         }
         const json = await response.json()
@@ -663,11 +728,53 @@ export function makeMpTradeBasedPlugin(
         failure = rejection.error ?? 'registration rejected'
         break
       } catch (error: unknown) {
-        failure = String(error)
+        failure = error
       }
     }
     log.warn(
-      `MoonPay Trade registerTxs failed for txId ${txId} txHash ${txHash}: ${failure}`
+      `MoonPay Trade registerTxs failed for txId ${txId} txHash ${txHash} after ${attempts} attempts:`,
+      failure
+    )
+  }
+
+  /**
+   * Registers a HyperCore send whose ledger hash is not known yet, once the
+   * wallet's history has the hash. Never throws, for the same reason as
+   * `registerTx`.
+   */
+  const registerHyperCoreTx = async (
+    txId: string,
+    wallet: EdgeCurrencyWallet,
+    transaction: EdgeTransaction
+  ): Promise<void> => {
+    const { date, tokenId, txid } = transaction
+    // Reading the whole history on every poll would be slow in a busy wallet:
+    const startDate =
+      date == null
+        ? undefined
+        : new Date((date - HYPERCORE_DATE_MARGIN_S) * 1000)
+    const deadline = Date.now() + HYPERCORE_HASH_TIMEOUT_MS
+    let failure: unknown = 'no ledger hash in the wallet history'
+    let attempts = 0
+    while (true) {
+      ++attempts
+      try {
+        const transactions = await wallet.getTransactions({
+          startDate,
+          tokenId
+        })
+        const match = transactions.find(tx => tx.txid === txid)
+        const hash = asMaybe(asHyperCoreHash)(match?.otherParams)
+        if (hash != null) return await registerTx(txId, hash.explorerPath)
+      } catch (error: unknown) {
+        failure = error
+      }
+      if (Date.now() >= deadline) break
+      await snooze(HYPERCORE_HASH_POLL_MS)
+    }
+    log.warn(
+      `MoonPay Trade registerTxs skipped for txId ${txId} txid ${txid} after ${attempts} attempts:`,
+      failure
     )
   }
 
@@ -709,11 +816,9 @@ export function makeMpTradeBasedPlugin(
     // empty, matching nym.
     checkInvalidTokenIds({ from: {}, to: {} }, request, swapInfo)
 
+    checkWhitelistedMainnetCodes(MAINNET_CODE_TRANSCRIPTION, request, swapInfo)
     const fromChainId = MAINNET_CODE_TRANSCRIPTION[fromPluginId]
     const toChainId = MAINNET_CODE_TRANSCRIPTION[toPluginId]
-    if (fromChainId == null || toChainId == null) {
-      throw new SwapCurrencyError(swapInfo, request)
-    }
 
     // Resolve the on-chain token addresses (native currency uses the zero
     // address; tokens use their contract address).
@@ -731,11 +836,14 @@ export function makeMpTradeBasedPlugin(
       throw new SwapCurrencyError(swapInfo, request)
     }
 
+    // HyperCore lists its destination tokens explicitly, but naming one of
+    // them as `dstToken` returns no paths at all, so that filter is left off
+    // and the token is looked up in the route's list instead.
     const pathsParams = makeQueryParams({
       srcChainId: fromChainId,
       srcToken: fromTokenAddress,
       dstChainId: toChainId,
-      dstToken: toTokenAddress
+      ...(toPluginId === 'hypercore' ? {} : { dstToken: toTokenAddress })
     })
     const pathsResponse = await fetchCors(
       `${MPTRADE_API_URL}/getPaths?${pathsParams}`,
@@ -763,7 +871,14 @@ export function makeMpTradeBasedPlugin(
     // An unsupported chain or token pair comes back as HTTP 200 with an empty
     // `paths` array, not as an error body.
     const path = paths.find(entry => entry.chainId === Number(toChainId))
-    if (path == null || !path.supportsExactAmountIn) {
+    if (
+      path == null ||
+      !path.supportsExactAmountIn ||
+      (path.tokens !== 'all' &&
+        !path.tokens.some(
+          token => token.address.toLowerCase() === toTokenAddress.toLowerCase()
+        ))
+    ) {
       throw new SwapCurrencyError(swapInfo, request)
     }
 
@@ -771,7 +886,16 @@ export function makeMpTradeBasedPlugin(
     // `amountLimits` are deprecated in the API reference and kept only as a
     // fallback. Both arrive as decimal strings, so they have to be scaled into
     // the base units `nativeAmount` uses before any compare.
-    const { decimals } = srcToken
+    // Only HyperCore sources arrive without decimals; their limits are in the
+    // token's own units:
+    const decimals =
+      srcToken.decimals ??
+      (fromPluginId === 'hypercore'
+        ? getMultiplier(fromWallet, fromTokenId).length - 1
+        : undefined)
+    if (decimals == null) {
+      throw new Error('MoonPay Trade getPaths returned no source decimals')
+    }
     const minLimit = srcToken.minAmount ?? path.amountLimits?.minAmount
     const maxLimit = srcToken.maxAmount ?? path.amountLimits?.maxAmount
     const minAmount =
@@ -860,10 +984,16 @@ export function makeMpTradeBasedPlugin(
     const action = asMpTradeAction(responseJson)
 
     // Every route model this plugin executes is driven off the SOURCE chain's
-    // `vmId`. A `hypercore` source signs an action rather than a transaction,
-    // and a non-DEFAULT execution type (gasless and friends) needs machinery
-    // we do not have.
-    if (!SUPPORTED_VM_IDS.includes(action.vmId)) {
+    // `vmId`, and only the HyperCore engine can sign a `hypercore` action. A
+    // non-DEFAULT execution type (gasless and friends) needs machinery we do
+    // not have.
+    if (
+      !SUPPORTED_VM_IDS.includes(action.vmId) ||
+      (action.vmId === 'hypercore') !== (fromPluginId === 'hypercore')
+    ) {
+      log.warn(
+        `MoonPay Trade refused ${action.txId}: vmId ${action.vmId} for a ${fromPluginId} source`
+      )
       throw new SwapCurrencyError(swapInfo, request)
     }
     if (action.executionsType !== 'DEFAULT') {
@@ -885,6 +1015,70 @@ export function makeMpTradeBasedPlugin(
       }
     }
     rejectOverRequest(action.amountIn.amount)
+
+    // Make sure the HyperCore side of the action is the token we asked for:
+    const isQuotedToken = (
+      amount: ReturnType<typeof asMpTradeAmount>,
+      address: string
+    ): boolean =>
+      amount.isNative
+        ? address === NATIVE_TOKEN_ADDRESS
+        : amount.address.toLowerCase() === address.toLowerCase()
+    if (
+      fromPluginId === 'hypercore' &&
+      !isQuotedToken(action.amountIn, fromTokenAddress)
+    ) {
+      log.warn(
+        `MoonPay Trade refused ${action.txId}: source token ${action.amountIn.address}, requested ${fromTokenAddress}`
+      )
+      throw new SwapCurrencyError(swapInfo, request)
+    }
+    if (
+      toPluginId === 'hypercore' &&
+      !isQuotedToken(action.amountOut, toTokenAddress)
+    ) {
+      log.warn(
+        `MoonPay Trade refused ${action.txId}: payout token ${action.amountOut.address}, requested ${toTokenAddress}`
+      )
+      throw new SwapCurrencyError(swapInfo, request)
+    }
+
+    // MoonPay Trade scales some HyperCore tokens by their display decimals
+    // rather than the chain's own, so a HyperCore leg only quotes when both
+    // sides agree on the unit.
+    if (action.vmId === 'hypercore') {
+      const { amount, token } = asMpTradeHyperCoreTx(action.tx)
+      const multiplier = getMultiplier(fromWallet, fromTokenId)
+      const [, sentAddress = ''] = token.split(':')
+      if (!eq(mul(amount, multiplier), action.amountIn.amount)) {
+        log.warn(
+          `MoonPay Trade refused ${action.txId}: sends ${amount} at ${multiplier} units each, but amountIn is ${action.amountIn.amount}`
+        )
+        throw new SwapCurrencyError(swapInfo, request)
+      }
+      if (
+        fromTokenId != null &&
+        sentAddress.toLowerCase() !== fromTokenAddress.toLowerCase()
+      ) {
+        log.warn(
+          `MoonPay Trade refused ${action.txId}: sends token ${token}, requested ${fromTokenAddress}`
+        )
+        throw new SwapCurrencyError(swapInfo, request)
+      }
+    }
+    if (toPluginId === 'hypercore') {
+      const multiplier = getMultiplier(toWallet, toTokenId)
+      const { decimals } = action.amountOut
+      if (decimals !== multiplier.length - 1) {
+        // Expected for the tokens it scales this way, so not a warning:
+        log(
+          `MoonPay Trade refused ${action.txId}: payout decimals ${String(
+            decimals
+          )}, wallet decimals ${multiplier.length - 1}`
+        )
+        throw new SwapCurrencyError(swapInfo, request)
+      }
+    }
 
     // ERC20 sources must approve the router (`tx.to`) before the swap. Only an
     // EVM route has a router to approve; the other models pay an address.
@@ -926,7 +1120,9 @@ export function makeMpTradeBasedPlugin(
     return {
       action,
       expirationDate: new Date(Date.now() + EXPIRATION_MS),
-      fromNativeAmount: swapAmount,
+      // The route may take less than the user asked to swap, so show the
+      // amount that leaves the wallet:
+      fromNativeAmount: spendInfo.spendTargets[0].nativeAmount ?? swapAmount,
       preTxs,
       request,
       spendInfo,
@@ -995,42 +1191,56 @@ export function makeMpTradeBasedPlugin(
       )
 
       const isMaxRequest = request.quoteFor === 'max'
-      let newRequest = request
-      if (isMaxRequest) {
-        if (request.fromTokenId != null) {
-          const maxAmount =
-            request.fromWallet.balanceMap.get(request.fromTokenId) ?? '0'
-          newRequest = {
-            ...request,
-            nativeAmount: maxAmount,
-            quoteFor: 'from'
-          }
-        } else {
-          newRequest = await getMaxSwappable(
-            async r => await fetchProbeOrder(r, slippageBps),
-            request
-          )
-        }
-      }
-      const swapOrder = await fetchSwapQuoteInner(
-        newRequest,
-        slippageBps,
-        isMaxRequest
-      )
-      const quote = await makeSwapPluginQuote(swapOrder)
-      const { action } = swapOrder
-      if (!action.requiresRegisterTransaction) return quote
+      const fetchQuote = async (
+        quoteRequest: EdgeSwapRequestPlugin
+      ): Promise<EdgeSwapQuote> => {
+        const swapOrder = await fetchSwapQuoteInner(
+          quoteRequest,
+          slippageBps,
+          isMaxRequest
+        )
+        const quote = await makeSwapPluginQuote(swapOrder)
+        const { action } = swapOrder
+        if (!action.requiresRegisterTransaction) return quote
 
-      // `makeSwapPluginQuote` has no post-broadcast hook, so registration wraps
-      // the quote it returns. The hash only exists once the wallet broadcasts.
-      return {
-        ...quote,
-        async approve(opts) {
-          const result = await quote.approve(opts)
-          await registerTx(action.txId, result.transaction.txid)
-          return result
+        // `makeSwapPluginQuote` has no post-broadcast hook, so registration
+        // wraps the quote it returns. The hash only exists once the wallet
+        // broadcasts.
+        return {
+          ...quote,
+          async approve(opts) {
+            const result = await quote.approve(opts)
+            const { transaction } = result
+            if (transaction.txid.startsWith(HYPERCORE_STAND_IN_PREFIX)) {
+              // The ledger may take a while, so approval does not wait for it:
+              registerHyperCoreTx(
+                action.txId,
+                request.fromWallet,
+                transaction
+              ).catch((error: unknown) => {
+                log.warn(
+                  `MoonPay Trade registerTxs failed for txId ${action.txId}`,
+                  error
+                )
+              })
+            } else {
+              await registerTx(action.txId, transaction.txid)
+            }
+            return result
+          }
         }
       }
+
+      if (!isMaxRequest) return await fetchQuote(request)
+      if (request.fromTokenId != null) {
+        return await quoteFullBalance(fetchQuote, request)
+      }
+      return await fetchQuote(
+        await getMaxSwappable(
+          async r => await fetchProbeOrder(r, slippageBps),
+          request
+        )
+      )
     }
   }
   return out

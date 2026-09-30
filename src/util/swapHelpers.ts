@@ -490,7 +490,7 @@ export function checkInvalidTokenIds(
 }
 
 export const checkWhitelistedMainnetCodes = (
-  currencyPluginIdSwapNetworkMap: CurrencyPluginIdSwapChainCodeMap,
+  currencyPluginIdSwapNetworkMap: CurrencyPluginIdSwapChainCodeMap | StringMap,
   request: EdgeSwapRequest,
   swapInfo: EdgeSwapInfo
 ): void => {
@@ -602,7 +602,7 @@ export const consify = (val: any): void =>
   console.log(JSON.stringify(val, null, 2))
 
 export const toStringMap = (
-  map: CurrencyPluginIdSwapChainCodeMap
+  map: CurrencyPluginIdSwapChainCodeMap | StringMap
 ): StringMap => {
   const out: StringMap = {}
   for (const [key, value] of Object.entries(map)) {

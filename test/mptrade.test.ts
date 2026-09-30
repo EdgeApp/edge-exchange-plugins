@@ -6,6 +6,7 @@ import {
   EdgeSwapPlugin,
   EdgeSwapRequest,
   EdgeTransaction,
+  InsufficientFundsError,
   SwapBelowLimitError
 } from 'edge-core-js/types'
 import { describe, it } from 'mocha'
@@ -39,16 +40,34 @@ const LTC_SENDER = 'ltc1qexample'
 const XRP_DEPOSIT = 'rKKbNYZRqwPgZYkFWvqNUFBuscEyiFyCE'
 const SOLANA_SYSTEM_PROGRAM = '11111111111111111111111111111111'
 const SENDER = '0x0b0901e9cef9eaed5753519177e3c7cfd0ef96ef'
+// A HyperCore route in the shape live getAction returns: a `sendAsset` from
+// the spot balance to a Relay deposit address's perp balance.
+const HYPERCORE_DEPOSIT = '0xdf1a80dc7f9525414c389ed10ec1da690d9e3dea'
+const HYPERCORE_USDC_ID = '6d1e7cde53ba9467b783cb7c530ce054'
+const HYPERCORE_USDC = `0x${HYPERCORE_USDC_ID}`
+const HYPERCORE_TX = {
+  type: 'sendAsset',
+  destination: HYPERCORE_DEPOSIT,
+  amount: '5.0',
+  chainId: 1337,
+  sourceDex: 'spot',
+  destinationDex: '',
+  token: `USDC:${HYPERCORE_USDC}`,
+  fromSubAccount: ''
+}
+const STAND_IN_TXID = 'hypercore-nonce-1700000000000'
 const RECIPIENT = '0x1234567890123456789012345678901234567890'
 
 const makeAmount = (
   amount: string,
   address: string,
-  isNative: boolean
+  isNative: boolean,
+  decimals?: number
 ): MpTradeAction['amountIn'] => ({
   amount,
   address,
-  isNative
+  isNative,
+  decimals
 })
 
 /**
@@ -186,7 +205,12 @@ describe('mptrade makeMpTradeSpendInfo route models', function () {
     // contract with `data: '0x'`. An empty hex memo would be meaningless.
     const spendInfo = makeMpTradeSpendInfo({
       action: makeAction({
-        tx: { to: ROUTER, data: '0x', value: '5000000000000000', chainId: 8453 }
+        tx: {
+          to: ROUTER,
+          data: '0x',
+          value: '5000000000000000',
+          chainId: 8453
+        }
       }),
       swapInfo: mpTradeSwapInfo,
       fromPluginId: 'base',
@@ -293,6 +317,30 @@ describe('mptrade makeMpTradeSpendInfo route models', function () {
     assert.isUndefined(spendInfo.otherParams)
   })
 
+  it('pays the deposit address with a sendAsset on a hypercore route', function () {
+    const spendInfo = makeMpTradeSpendInfo({
+      action: makeAction({
+        vmId: 'hypercore',
+        tx: HYPERCORE_TX,
+        amountIn: makeAmount('500000000', HYPERCORE_USDC, false, 8)
+      }),
+      swapInfo: mpTradeSwapInfo,
+      fromPluginId: 'hypercore',
+      toPluginId: 'arbitrum',
+      fromTokenId: USDC,
+      toTokenId: USDC,
+      fromAddress: SENDER,
+      toAddress: SENDER,
+      toWalletId: 'wallet-arbitrum'
+    })
+
+    assert.deepEqual(spendInfo.spendTargets, [
+      { nativeAmount: '500000000', publicAddress: HYPERCORE_DEPOSIT }
+    ])
+    assert.deepEqual(spendInfo.memos, [])
+    assert.deepEqual(spendInfo.otherParams, { destinationDex: '' })
+  })
+
   it('carries toExtra as the chain memo when an alt-vm route needs one', function () {
     // XRP routes return the destination tag in `toExtra`; dropping it sends the
     // deposit to the bridge with no way to attribute it.
@@ -374,6 +422,10 @@ const TOKENS: {
 } = {
   [USDC]: { currencyCode: 'USDC', contractAddress: `0x${USDC}` },
   [USDT]: { currencyCode: 'USDT', contractAddress: `0x${USDT}` },
+  [HYPERCORE_USDC_ID]: {
+    currencyCode: 'USDC',
+    contractAddress: HYPERCORE_USDC
+  },
   [LONGTAIL]: { currencyCode: 'PEPE', contractAddress: `0x${LONGTAIL}` },
   // Resolvable currencyCode, but no contractAddress on its networkLocation.
   [NO_CONTRACT]: { currencyCode: 'NOC' }
@@ -545,11 +597,16 @@ const makePluginOpts = (
   (({
     io: makeFakeIo(response, pathsResponse, registerLog, uriLog),
     initOptions: { apiKey: 'test-key' },
-    log: {
-      warn(message: string) {
-        warnLog?.push(message)
+    log: Object.assign(
+      (...args: unknown[]) => {
+        warnLog?.push(`info: ${args.map(String).join(' ')}`)
+      },
+      {
+        warn(...args: unknown[]) {
+          warnLog?.push(args.map(String).join(' '))
+        }
       }
-    }
+    )
   } as unknown) as EdgeCorePluginOptions)
 
 /** The centralized registration, which quotes every route but Solana-to-Solana. */
@@ -593,6 +650,20 @@ const ethWallet = (
     balanceMap
   })
 
+/** Paths that reach one destination chain, for routes off Ethereum mainnet. */
+const pathsTo = (chainId: number): FakeResponse =>
+  openPaths({
+    paths: [
+      {
+        chainId,
+        tokens: 'all',
+        supportsExactAmountIn: true,
+        supportsExactAmountOut: true,
+        amountLimits: { minAmount: null, maxAmount: null }
+      }
+    ]
+  })
+
 const usdcRequest = (
   overrides: Partial<EdgeSwapRequest> = {}
 ): EdgeSwapRequest => ({
@@ -610,6 +681,36 @@ const usdcRequest = (
   ...overrides
 })
 
+const hypercoreWallet = (spendLog?: EdgeSpendInfo[]): EdgeCurrencyWallet =>
+  makeFakeWallet({
+    pluginId: 'hypercore',
+    currencyCode: 'HYPE',
+    address: SENDER,
+    balanceMap: new Map([[HYPERCORE_USDC_ID, '1000000000']]),
+    spendLog
+  })
+
+/** HyperCore USDC to Arbitrum USDC, the route live getAction serves. */
+const hypercoreRequest = (
+  overrides: Partial<EdgeSwapRequest> & { spendLog?: EdgeSpendInfo[] } = {}
+): EdgeSwapRequest => {
+  const { spendLog, ...rest } = overrides
+  return {
+    fromWallet: hypercoreWallet(spendLog),
+    fromTokenId: HYPERCORE_USDC_ID,
+    toWallet: makeFakeWallet({
+      pluginId: 'arbitrum',
+      currencyCode: 'ETH',
+      address: SENDER,
+      evmChainId: 42161
+    }),
+    toTokenId: USDC,
+    nativeAmount: '5000000',
+    quoteFor: 'from',
+    ...rest
+  }
+}
+
 const expectErrorName = async (
   plugin: EdgeSwapPlugin,
   request: EdgeSwapRequest,
@@ -621,15 +722,17 @@ const expectErrorName = async (
   )
 }
 
+const okEvmTx = {
+  to: ROUTER,
+  data: '0x9be111d1deadbeef',
+  value: '10000000000000000',
+  chainId: 1
+}
+
 // An otherwise-valid getAction success body, reused by the success-guard tests.
 const okAction = (overrides: Partial<MpTradeAction> = {}): FakeResponse => ({
   body: {
-    tx: {
-      to: ROUTER,
-      data: '0x9be111d1deadbeef',
-      value: '10000000000000000',
-      chainId: 1
-    },
+    tx: okEvmTx,
     txId: '0x99b16cbed2445ffdc34133e030cdda451bcdd73c',
     amountIn: makeAmount(
       '10000000000000000',
@@ -839,6 +942,43 @@ describe('mptrade fetchSwapQuote getPaths pre-check', function () {
       }),
       'SwapBelowLimitError'
     )
+  })
+
+  it('scales HyperCore limits by the wallet decimals when getPaths omits them', async function () {
+    // The live API leaves `srcToken.decimals` out for HyperCore tokens. The
+    // fake USDC has 6 decimals, so a 10 USDC floor is 10000000.
+    await expectErrorName(
+      makePlugin(
+        okAction(),
+        openPaths({
+          srcToken: { decimals: undefined, minAmount: '10', maxAmount: null },
+          paths: [
+            { chainId: 42161, tokens: 'all', supportsExactAmountIn: true }
+          ]
+        })
+      ),
+      hypercoreRequest(),
+      'SwapBelowLimitError'
+    )
+  })
+
+  it('rejects other sources when getPaths omits their decimals', async function () {
+    await makePlugin(
+      okAction(),
+      openPaths({
+        srcToken: { decimals: undefined, minAmount: '0.05', maxAmount: null },
+        paths: [{ chainId: 1, supportsExactAmountIn: true }]
+      })
+    )
+      .fetchSwapQuote(
+        usdcRequest({ nativeAmount: '40000000000000000' }),
+        undefined,
+        { infoPayload: {} }
+      )
+      .then(
+        () => assert.fail('expected an error'),
+        (error: unknown) => assert.match(String(error), /no source decimals/)
+      )
   })
 
   it('falls back to the source token limits when the route carries none', async function () {
@@ -1104,14 +1244,150 @@ describe('mptrade fetchSwapQuote getAction error classification', function () {
   })
 })
 
+/** A valid getAction body for `hypercoreRequest`. */
+const hypercoreAction = (
+  overrides: Partial<MpTradeAction> = {}
+): FakeResponse =>
+  okAction({
+    vmId: 'hypercore',
+    tx: HYPERCORE_TX,
+    amountIn: makeAmount('5000000', HYPERCORE_USDC, false, 6),
+    ...overrides
+  })
+
 describe('mptrade fetchSwapQuote success-response guards', function () {
-  it('rejects a hypercore route (vmId) with SwapCurrencyError', async function () {
-    // The plugin executes evm, solana and alt-vm routes; a hypercore route
-    // signs an action rather than a transaction, which it cannot execute.
+  /** Expects one logged refusal of a quote that names the given values. */
+  const expectLoggedRefusal = async (
+    action: FakeResponse,
+    paths: FakeResponse,
+    request: EdgeSwapRequest,
+    values: string[]
+  ): Promise<void> => {
+    const warnLog: string[] = []
+    await expectErrorName(
+      makePlugin(action, paths, undefined, undefined, warnLog),
+      request,
+      'SwapCurrencyError'
+    )
+    assert.equal(warnLog.length, 1)
+    for (const value of values) assert.include(warnLog[0], value)
+  }
+
+  it('rejects a calldata action for a HyperCore source', async function () {
+    await expectLoggedRefusal(
+      hypercoreAction({ vmId: 'evm', tx: okEvmTx }),
+      pathsTo(42161),
+      hypercoreRequest(),
+      ['vmId evm', 'hypercore source']
+    )
+  })
+
+  it('rejects a HyperCore action priced in another token', async function () {
+    await expectLoggedRefusal(
+      hypercoreAction({
+        amountIn: makeAmount('5000000', `0x${USDT}`, false, 6)
+      }),
+      pathsTo(42161),
+      hypercoreRequest(),
+      ['source token', USDT, HYPERCORE_USDC]
+    )
+  })
+
+  it('rejects a hypercore route (vmId) from another chain with SwapCurrencyError', async function () {
+    // Only the HyperCore engine can sign a hypercore action.
     await expectErrorName(
       makePlugin(okAction({ vmId: 'hypercore' })),
       usdcRequest(),
       'SwapCurrencyError'
+    )
+  })
+
+  it('rejects a hypercore action scaled by other decimals', async function () {
+    // The fake USDC has 6 decimals, so `5.0` is 5000000, not 500000000.
+    await expectLoggedRefusal(
+      okAction({
+        vmId: 'hypercore',
+        tx: HYPERCORE_TX,
+        amountIn: makeAmount('500000000', HYPERCORE_USDC, false, 8)
+      }),
+      pathsTo(42161),
+      hypercoreRequest({ nativeAmount: '500000000' }),
+      ['sends 5.0', '500000000']
+    )
+  })
+
+  it('rejects a hypercore action that sends another token', async function () {
+    await expectLoggedRefusal(
+      okAction({
+        vmId: 'hypercore',
+        tx: { ...HYPERCORE_TX, token: `USDT0:0x${USDT}` },
+        amountIn: makeAmount('5000000', HYPERCORE_USDC, false, 6)
+      }),
+      pathsTo(42161),
+      hypercoreRequest(),
+      ['sends token', USDT, HYPERCORE_USDC]
+    )
+  })
+
+  it('rejects a HyperCore action it cannot sign as described', async function () {
+    // The engine sends spot balances with `sendAsset`, and nothing else:
+    for (const change of [{ sourceDex: '' }, { type: 'usdSend' }]) {
+      await makePlugin(
+        hypercoreAction({ tx: { ...HYPERCORE_TX, ...change } }),
+        pathsTo(42161)
+      )
+        .fetchSwapQuote(hypercoreRequest(), undefined, { infoPayload: {} })
+        .then(
+          () => assert.fail('expected a TypeError'),
+          (error: unknown) => assert.equal((error as Error).name, 'TypeError')
+        )
+    }
+  })
+
+  it('rejects a HyperCore payout in another token', async function () {
+    await expectLoggedRefusal(
+      okAction({
+        amountOut: makeAmount('997000000', `0x${USDT}`, false, 6)
+      }),
+      pathsTo(1337),
+      usdcRequest({
+        toWallet: hypercoreWallet(),
+        toTokenId: HYPERCORE_USDC_ID
+      }),
+      ['payout token', USDT, HYPERCORE_USDC]
+    )
+  })
+
+  it('rejects the native asset in place of a HyperCore token', async function () {
+    const native = '0x0000000000000000000000000000000000000000'
+    await expectLoggedRefusal(
+      hypercoreAction({ amountIn: makeAmount('5000000', native, true, 6) }),
+      pathsTo(42161),
+      hypercoreRequest(),
+      ['source token', HYPERCORE_USDC]
+    )
+    await expectLoggedRefusal(
+      okAction({ amountOut: makeAmount('997000000', native, true, 6) }),
+      pathsTo(1337),
+      usdcRequest({
+        toWallet: hypercoreWallet(),
+        toTokenId: HYPERCORE_USDC_ID
+      }),
+      ['payout token', HYPERCORE_USDC]
+    )
+  })
+
+  it('rejects a HyperCore payout scaled by other decimals', async function () {
+    await expectLoggedRefusal(
+      okAction({
+        amountOut: makeAmount('997000000', HYPERCORE_USDC, false, 8)
+      }),
+      pathsTo(1337),
+      usdcRequest({
+        toWallet: hypercoreWallet(),
+        toTokenId: HYPERCORE_USDC_ID
+      }),
+      ['info: ', 'payout decimals 8', 'wallet decimals 6']
     )
   })
 
@@ -1192,6 +1468,160 @@ describe('mptrade fetchSwapQuote success', function () {
     assert.equal(quote.minReceiveAmount, undefined)
     assert.equal(quote.toNativeAmount, '18964852')
     assert.equal(quote.isEstimate, false)
+  })
+
+  it('builds a sendAsset quote for a HyperCore source', async function () {
+    const spendLog: EdgeSpendInfo[] = []
+    const quote = await makePlugin(
+      okAction({
+        vmId: 'hypercore',
+        tx: HYPERCORE_TX,
+        amountIn: makeAmount('5000000', HYPERCORE_USDC, false, 6),
+        amountOut: makeAmount('4838720', `0x${USDC}`, false, 6),
+        amountOutMin: makeAmount('4790332', `0x${USDC}`, false, 6)
+      }),
+      pathsTo(42161)
+    ).fetchSwapQuote(hypercoreRequest({ spendLog }), undefined, {
+      infoPayload: {}
+    })
+
+    assert.equal(quote.fromNativeAmount, '5000000')
+    assert.equal(quote.toNativeAmount, '4790332')
+    const [spendInfo] = spendLog
+    assert.deepEqual(spendInfo.spendTargets, [
+      { nativeAmount: '5000000', publicAddress: HYPERCORE_DEPOSIT }
+    ])
+    assert.deepEqual(spendInfo.otherParams, { destinationDex: '' })
+  })
+
+  it('matches HyperCore token ids whatever their case', async function () {
+    const token = HYPERCORE_USDC.toUpperCase().replace('0X', '0x')
+    const quote = await makePlugin(
+      hypercoreAction({
+        tx: { ...HYPERCORE_TX, token: `USDC:${token}` },
+        amountIn: makeAmount('5000000', token, false, 6)
+      }),
+      pathsTo(42161)
+    ).fetchSwapQuote(hypercoreRequest(), undefined, { infoPayload: {} })
+    assert.equal(quote.fromNativeAmount, '5000000')
+  })
+
+  it('builds a quote sending and receiving native HYPE', async function () {
+    const native = '0x0000000000000000000000000000000000000000'
+    const fromWallet = makeFakeWallet({
+      pluginId: 'hypercore',
+      currencyCode: 'HYPE',
+      address: SENDER,
+      balanceMap: new Map([[null, '9000000000000000000']])
+    })
+    const sent = await makePlugin(
+      hypercoreAction({
+        tx: { ...HYPERCORE_TX, amount: '1.5', token: 'HYPE:0x0d01dc56' },
+        amountIn: makeAmount('1500000000000000000', native, true, 18)
+      }),
+      pathsTo(42161)
+    ).fetchSwapQuote(
+      hypercoreRequest({
+        fromWallet,
+        fromTokenId: null,
+        nativeAmount: '1500000000000000000'
+      }),
+      undefined,
+      { infoPayload: {} }
+    )
+    assert.equal(sent.fromNativeAmount, '1500000000000000000')
+
+    const received = await makePlugin(
+      okAction({
+        amountOut: makeAmount('2000000000000000000', native, true, 18),
+        amountOutMin: makeAmount('1900000000000000000', native, true, 18)
+      }),
+      pathsTo(1337)
+    ).fetchSwapQuote(
+      usdcRequest({ toWallet: hypercoreWallet(), toTokenId: null }),
+      undefined,
+      { infoPayload: {} }
+    )
+    assert.equal(received.toNativeAmount, '1900000000000000000')
+  })
+
+  it('quotes the amount a route takes when it is below the request', async function () {
+    const quote = await makePlugin(
+      hypercoreAction(),
+      pathsTo(42161)
+    ).fetchSwapQuote(hypercoreRequest({ nativeAmount: '5000001' }), undefined, {
+      infoPayload: {}
+    })
+    assert.equal(quote.fromNativeAmount, '5000000')
+  })
+
+  it('builds a quote paying out to HyperCore', async function () {
+    const quote = await makePlugin(
+      okAction({
+        amountOut: makeAmount('997000000', HYPERCORE_USDC, false, 6),
+        amountOutMin: makeAmount('997000000', HYPERCORE_USDC, false, 6)
+      }),
+      pathsTo(1337)
+    ).fetchSwapQuote(
+      usdcRequest({
+        toWallet: hypercoreWallet(),
+        toTokenId: HYPERCORE_USDC_ID
+      }),
+      undefined,
+      {
+        infoPayload: {}
+      }
+    )
+    assert.equal(quote.toNativeAmount, '997000000')
+  })
+
+  it('looks a HyperCore destination up in the route token list', async function () {
+    // Live getPaths returns no paths when `dstToken` names a HyperCore token,
+    // so the request leaves it off and the listed tokens decide.
+    const uriLog: string[] = []
+    const listing = (address: string): FakeResponse =>
+      openPaths({
+        paths: [
+          {
+            chainId: 1337,
+            tokens: [{ address, symbol: 'USDC', decimals: 8 }],
+            supportsExactAmountIn: true
+          }
+        ]
+      })
+    const quote = await makePlugin(
+      okAction({
+        amountOut: makeAmount('997000000', HYPERCORE_USDC, false, 6),
+        amountOutMin: makeAmount('997000000', HYPERCORE_USDC, false, 6)
+      }),
+      listing(HYPERCORE_USDC),
+      undefined,
+      uriLog
+    ).fetchSwapQuote(
+      usdcRequest({
+        toWallet: hypercoreWallet(),
+        toTokenId: HYPERCORE_USDC_ID
+      }),
+      undefined,
+      {
+        infoPayload: {}
+      }
+    )
+    assert.equal(quote.toNativeAmount, '997000000')
+    const pathsUri = uriLog.find(uri => uri.includes('/getPaths')) ?? ''
+    assert.notInclude(pathsUri, 'dstToken')
+
+    await expectErrorName(
+      makePlugin(
+        okAction(),
+        listing('0x2222222222222222222222222222222222222222')
+      ),
+      usdcRequest({
+        toWallet: hypercoreWallet(),
+        toTokenId: HYPERCORE_USDC_ID
+      }),
+      'SwapCurrencyError'
+    )
   })
 
   it('builds a quote for an alt-vm source', async function () {
@@ -1319,8 +1749,12 @@ describe('mptrade fetchSwapQuote success', function () {
       infoPayload: {}
     })
 
-    assert.equal(uriLog.filter(uri => uri.includes('/getAction')).length, 2)
-    assert.equal(quote.fromNativeAmount, '1000000000000000000')
+    const amounts = uriLog
+      .filter(uri => uri.includes('/getAction'))
+      .map(uri => new URL(uri).searchParams.get('amount'))
+    assert.deepEqual(amounts, ['1000000000000000000', '1000000000000000000'])
+    // The stubbed route takes less than that:
+    assert.equal(quote.fromNativeAmount, '10000000000000000')
   })
 
   it('resolves approve() after registration fails every attempt', async function () {
@@ -1349,7 +1783,8 @@ describe('mptrade fetchSwapQuote success', function () {
     assert.equal(warnLog.length, 1)
     assert.include(warnLog[0], '0x99b16cbed2445ffdc34133e030cdda451bcdd73c')
     assert.include(warnLog[0], BROADCAST_TXID)
-    assert.include(warnLog[0], 'status 503')
+    assert.include(warnLog[0], 'after 5 attempts')
+    assert.include(warnLog[0], 'status 503 <html>503</html>')
   })
 
   it('retries a transient registration failure until it lands', async function () {
@@ -1395,6 +1830,158 @@ describe('mptrade fetchSwapQuote success', function () {
     await quote.approve()
     assert.equal(registerLog.calls.length, 1)
     assert.include(warnLog[0], 'txHash already registered')
+  })
+
+  /**
+   * Approves a HyperCore swap whose send returns a stand-in txid. The wallet
+   * history answers with `histories` in turn, and the last one repeats.
+   */
+  const approveStandIn = async (
+    histories: Array<() => Array<Partial<EdgeTransaction>>>,
+    warnLog: string[] = [],
+    historyLog: object[] = []
+  ): Promise<RegisterLog> => {
+    const registerLog: RegisterLog = { calls: [] }
+    const fromWallet: any = hypercoreWallet()
+    fromWallet.broadcastTx = async (tx: EdgeTransaction) => ({
+      ...tx,
+      date: 1700000000,
+      txid: STAND_IN_TXID
+    })
+    fromWallet.getTransactions = async (opts: object) => {
+      historyLog.push(opts)
+      // Slower than `approve`, which must not wait for the history:
+      await new Promise(resolve => setTimeout(resolve, 20))
+      return (histories.length > 1 ? histories.shift() : histories[0])?.()
+    }
+    const quote = await makePlugin(
+      hypercoreAction({ requiresRegisterTransaction: true }),
+      pathsTo(42161),
+      registerLog,
+      undefined,
+      warnLog
+    ).fetchSwapQuote(hypercoreRequest({ fromWallet }), undefined, {
+      infoPayload: {}
+    })
+    const result = await quote.approve()
+    assert.equal(result.transaction.txid, STAND_IN_TXID)
+    assert.deepEqual(registerLog.calls, [])
+    return registerLog
+  }
+
+  /** Lets work that outlives `approve` finish. */
+  const waitFor = async (check: () => boolean): Promise<void> => {
+    while (!check()) await new Promise(resolve => setTimeout(resolve, 10))
+  }
+
+  it('registers the ledger hash of a stand-in HyperCore txid', async function () {
+    this.timeout(10000)
+    const registerLog = await approveStandIn([
+      () => [{ txid: STAND_IN_TXID, otherParams: {} }],
+      () => [
+        { txid: '0xother', otherParams: { explorerPath: '0xother' } },
+        { txid: STAND_IN_TXID, otherParams: { explorerPath: '0xledger' } }
+      ]
+    ])
+    await waitFor(() => registerLog.calls.length > 0)
+    assert.deepEqual(registerLog.calls, [
+      {
+        txId: '0x99b16cbed2445ffdc34133e030cdda451bcdd73c',
+        txHash: '0xledger'
+      }
+    ])
+  })
+
+  it('reads only the recent history for a stand-in txid', async function () {
+    const historyLog: object[] = []
+    const registerLog = await approveStandIn(
+      [
+        () => [
+          { txid: STAND_IN_TXID, otherParams: { explorerPath: '0xledger' } }
+        ]
+      ],
+      [],
+      historyLog
+    )
+    await waitFor(() => registerLog.calls.length > 0)
+    // One day before the date of the send:
+    assert.deepEqual(historyLog, [
+      { startDate: new Date(1699913600000), tokenId: HYPERCORE_USDC_ID }
+    ])
+  })
+
+  it('looks again after a failed or blank history entry', async function () {
+    this.timeout(15000)
+    const registerLog = await approveStandIn([
+      () => {
+        throw new Error('disk error')
+      },
+      () => [{ txid: STAND_IN_TXID, otherParams: { explorerPath: ' ' } }],
+      () => [{ txid: STAND_IN_TXID, otherParams: { explorerPath: '0xledger' } }]
+    ])
+    await waitFor(() => registerLog.calls.length > 0)
+    assert.deepEqual(registerLog.calls, [
+      {
+        txId: '0x99b16cbed2445ffdc34133e030cdda451bcdd73c',
+        txHash: '0xledger'
+      }
+    ])
+  })
+
+  it('logs a stand-in HyperCore txid that never gets a hash', async function () {
+    const realNow = Date.now
+    let offset = 0
+    Date.now = () => realNow() + offset
+    try {
+      const warnLog: string[] = []
+      const registerLog = await approveStandIn(
+        [
+          () => {
+            offset = 61000
+            return [{ txid: STAND_IN_TXID, otherParams: {} }]
+          }
+        ],
+        warnLog
+      )
+      await waitFor(() => warnLog.length > 0)
+      assert.deepEqual(registerLog.calls, [])
+      assert.include(warnLog[0], '0x99b16cbed2445ffdc34133e030cdda451bcdd73c')
+      assert.include(warnLog[0], STAND_IN_TXID)
+      assert.include(warnLog[0], 'after 1 attempts')
+    } finally {
+      Date.now = realNow
+    }
+  })
+
+  it('leaves room for a fee in the token on a max HyperCore swap', async function () {
+    const uriLog: string[] = []
+    const fromWallet: any = hypercoreWallet()
+    const { makeSpend } = fromWallet
+    let failed = false
+    fromWallet.makeSpend = async (spendInfo: EdgeSpendInfo) => {
+      if (!failed) {
+        failed = true
+        throw new InsufficientFundsError({
+          tokenId: HYPERCORE_USDC_ID,
+          networkFee: '1000000'
+        })
+      }
+      return makeSpend(spendInfo)
+    }
+    await makePlugin(
+      hypercoreAction(),
+      pathsTo(42161),
+      undefined,
+      uriLog
+    ).fetchSwapQuote(
+      hypercoreRequest({ fromWallet, quoteFor: 'max' }),
+      undefined,
+      { infoPayload: {} }
+    )
+    const amounts = uriLog
+      .filter(uri => uri.includes('/getAction'))
+      .map(uri => new URL(uri).searchParams.get('amount'))
+    assert.deepEqual(amounts, ['1000000000', '999000000'])
   })
 })
 
