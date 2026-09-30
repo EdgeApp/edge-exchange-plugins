@@ -17,6 +17,7 @@ import {
   EdgeSwapPlugin,
   EdgeSwapQuote,
   EdgeSwapRequest,
+  EdgeTokenId,
   SwapAboveLimitError,
   SwapBelowLimitError,
   SwapCurrencyError
@@ -78,6 +79,14 @@ const INVALID_TOKEN_IDS: InvalidTokenIds = {
     ]
   }
 }
+
+// Exolix identifies assets by ticker alone, so only the HyperCore assets it
+// lists may be quoted:
+const HYPERCORE_TOKEN_IDS: EdgeTokenId[] = [
+  null,
+  'c1fb593aeffbeb02f85e0308e9956a90' /* PURR */,
+  'baf265ef389da684513d98d68edf4eae' /* HFUN */
+]
 
 const addressTypeMap: StringMap = {
   digibyte: 'publicAddress',
@@ -358,6 +367,15 @@ export function makeExolixPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         request,
         swapInfo
       )
+      const { fromTokenId, fromWallet, toTokenId, toWallet } = request
+      if (
+        (fromWallet.currencyInfo.pluginId === 'hypercore' &&
+          !HYPERCORE_TOKEN_IDS.includes(fromTokenId)) ||
+        (toWallet.currencyInfo.pluginId === 'hypercore' &&
+          !HYPERCORE_TOKEN_IDS.includes(toTokenId))
+      ) {
+        throw new SwapCurrencyError(swapInfo, request)
+      }
 
       const newRequest = await getMaxSwappable(
         getFixedQuote,
