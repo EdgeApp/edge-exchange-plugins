@@ -59,6 +59,8 @@ letsexchange.set('fio', 'FIO')
 letsexchange.set('groestlcoin', 'GRS')
 letsexchange.set('hedera', 'HBAR')
 letsexchange.set('holesky', null)
+// LetsExchange lists HyperCore as `HYPE`, but keeps the network inactive:
+letsexchange.set('hypercore', null)
 letsexchange.set('hyperevm', 'HYPEEVM')
 letsexchange.set('liberland', null)
 letsexchange.set('liberlandtestnet', null)
