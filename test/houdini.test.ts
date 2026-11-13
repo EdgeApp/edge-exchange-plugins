@@ -12,8 +12,12 @@
  * the same way other partners are wired; cached replays run with placeholder
  * credentials (the fixture key ignores headers). The on-device pieces a swap
  * quote does not depend on (address derivation, `makeSpend`) are stubbed; the
- * tests exercise token resolution, quoting (both directions), order creation
+ * tests exercise asset resolution, quoting (both directions), order creation
  * (including a destination tag), and `SwapOrder` construction.
+ *
+ * The info server's asset table is served from a committed snapshot
+ * (`houdiniFixtures/houdiniAssets.json`) rather than recorded, so the ids it
+ * holds stay the ones the recorded quotes were made with.
  */
 import { expect } from 'chai'
 import { makeConfig } from 'cleaner-config'
@@ -34,11 +38,13 @@ import {
   quoteValidUntilMs,
   rateLimitDelayMs
 } from '../src/swap/central/houdini'
+import { INFO_SERVERS } from '../src/util/utils'
 import { asTestConfig } from './testconfig'
 
 const config = makeConfig(asTestConfig, './testconfig.json')
 
 const FIXTURE_DIR = path.join(__dirname, 'houdiniFixtures')
+const ASSET_TABLE_FIXTURE = path.join(FIXTURE_DIR, 'houdiniAssets.json')
 
 interface CachedResponse {
   status: number
@@ -87,6 +93,14 @@ const cachingFetch = async (
     body?: string
   } = {}
 ): Promise<FetchResponseLike> => {
+  if (url.endsWith('/v1/houdiniAssets')) {
+    return toResponse({
+      status: 200,
+      ok: true,
+      body: fs.readFileSync(ASSET_TABLE_FIXTURE, 'utf8')
+    })
+  }
+
   const method = opts.method ?? 'GET'
   const body = opts.body ?? ''
   if (method === 'POST' && url.endsWith('/exchanges')) {
@@ -137,10 +151,13 @@ const fakeLog = Object.assign(() => {}, {
   breadcrumb: () => {}
 })
 
+/**
+ * No `networkLocation`, so a plugin that reads the contract address from it
+ * instead of resolving the `tokenId` fails these tests.
+ */
 interface FakeToken {
   currencyCode: string
   denominations: Array<{ name: string; multiplier: string }>
-  networkLocation: { contractAddress: string }
 }
 
 // Records the last spend the plugin built, so the tests can prove the order's
@@ -344,8 +361,7 @@ describe('houdini', function () {
       tokens: {
         [usdcTokenId]: {
           currencyCode: 'USDC',
-          denominations: [{ name: 'USDC', multiplier: '1000000' }],
-          networkLocation: { contractAddress: usdcContract }
+          denominations: [{ name: 'USDC', multiplier: '1000000' }]
         }
       }
     },
@@ -437,8 +453,8 @@ describe('houdini', function () {
 
   it('orders a token payout to a pasted address', async function () {
     // TRX -> USDT on Tron, sent to an address with no wallet behind it. The
-    // destination token is found by its contract address on the synthetic
-    // wallet, the same way a token in a user wallet is.
+    // destination token resolves by its tokenId, the same way a token in a
+    // user wallet does.
     const usdtTronContract = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t'
     const toAddress = 'TGnZMLjixwXGR2WUWAuo81AuBjXA7F74qw'
     const trxWallet = makeFakeWallet(
@@ -458,8 +474,7 @@ describe('houdini', function () {
       tokens: {
         [usdtTronContract]: {
           currencyCode: 'USDT',
-          denominations: [{ name: 'USDT', multiplier: '1000000' }],
-          networkLocation: { contractAddress: usdtTronContract }
+          denominations: [{ name: 'USDT', multiplier: '1000000' }]
         }
       }
     })
@@ -494,6 +509,38 @@ describe('houdini', function () {
     expect(action.toAsset.pluginId).equals('tron')
     expect(action.toAsset.tokenId).equals(usdtTronContract)
   })
+
+  it('quotes and orders SOL -> USDC on Solana', async function () {
+    const usdcSolanaContract = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
+    const solWallet = makeFakeWallet(
+      {
+        pluginId: 'solana',
+        currencyCode: 'SOL',
+        decimals: 9,
+        address: 'A1TMhSGzQxMr1TboBKtgixKz1sS6REASMxPo1qsyTSJd',
+        tokens: {
+          [usdcSolanaContract]: {
+            currencyCode: 'USDC',
+            denominations: [{ name: 'USDC', multiplier: '1000000' }]
+          }
+        }
+      },
+      capture
+    )
+
+    const quote = await fetchQuote({
+      fromWallet: solWallet,
+      toWallet: solWallet,
+      fromTokenId: null,
+      toTokenId: usdcSolanaContract,
+      nativeAmount: '1000000000', // 1 SOL
+      quoteFor: 'from'
+    })
+
+    expect(quote.fromNativeAmount).equals('1000000000')
+    expect(quote.toNativeAmount).equals('58795362')
+    expect(capture.depositAddress).is.a('string')
+  })
 })
 
 /**
@@ -517,13 +564,33 @@ interface ScriptedQuote {
 /** The router a scripted dex order asks the source wallet to call. */
 const DEX_ROUTER = '0x3333333333333333333333333333333333333333'
 
+/**
+ * The asset table the scripted info server serves unless a case swaps in its
+ * own: a coin on each chain the wallets below use, one Sonic token, and a
+ * chain (celo) that lists tokens but no coin.
+ */
+const SONIC_TOKEN_ID = '29219dd400f2bf60e5a23d13be72b486d4038894'
+const UNLISTED_SONIC_TOKEN_IDS = [
+  'ffffffffffffffffffffffffffffffffffffffff',
+  'constructor'
+]
+const SCRIPTED_ASSETS = {
+  sonic: {
+    chain: 'sonic',
+    coin: { houdiniId: 'sonic-native' },
+    tokens: { [SONIC_TOKEN_ID]: { houdiniId: 'sonic-usdc' } }
+  },
+  stellar: { chain: 'xlm', coin: { houdiniId: 'xlm-native' }, tokens: {} },
+  zcash: { chain: 'zcash', coin: { houdiniId: 'zec-native' }, tokens: {} },
+  celo: {
+    chain: 'celo',
+    tokens: {
+      '765de816845861e75a25fca122bb6898b8b1282a': { houdiniId: 'celo-cusd' }
+    }
+  }
+}
+
 interface Script {
-  /**
-   * What the token list reports in the native coin's address field. Houdini
-   * spells it `null` on most chains, as an empty string on others, and as a
-   * contract-style address on TON, which is the whole point of these cases.
-   */
-  nativeAddress: string | null
   quotes: ScriptedQuote[]
   /**
    * HTTP statuses handed to successive `quotes` calls. The final entry repeats
@@ -532,17 +599,17 @@ interface Script {
    */
   quoteStatuses?: number[]
   /**
-   * Chains the provider lists tokens for but serves no native coin on. The
-   * token list still answers 200 for them, it just holds nothing that matches,
-   * which is how celo, fantom and polkadot actually behave.
+   * The tables the info server serves to successive successful fetches, same
+   * repeat-last rule as `quoteStatuses`. `SCRIPTED_ASSETS` unless given.
    */
-  unservedChains?: string[]
+  assetBodies?: unknown[]
   /**
-   * The chain name token rows report, keyed by the name the query used. The
-   * provider does not always echo the query: a `bitcoincash` query answers
-   * with rows whose `chain` is `bch`.
+   * Milliseconds each successive asset-table fetch takes to answer, same
+   * repeat-last rule. `Infinity` never answers.
    */
-  chainAliases?: Record<string, string>
+  assetDelays?: number[]
+  /** The asset table's headers arrive but its body never does. */
+  assetBodyStalls?: boolean
   /**
    * An error body the create-exchange call answers with (status 400) instead of
    * an order, for asserting how a rejection is phrased to the user.
@@ -555,11 +622,11 @@ interface Script {
    */
   orderStatuses?: number[]
   /**
-   * HTTP statuses handed to successive `tokens` calls, same repeat-last rule as
-   * `quoteStatuses`. A non-200 is the provider failing to answer, which must
-   * not be mistaken for a miss.
+   * HTTP statuses successive asset-table fetches answer with, same
+   * repeat-last rule as `quoteStatuses`. A bad status makes the plugin ask the
+   * other info server, so one failed load spends two entries.
    */
-  tokenStatuses?: number[]
+  assetStatuses?: number[]
   /** Seconds the rate-limit envelope asks the caller to wait. */
   retryAfter?: number
   /**
@@ -584,14 +651,22 @@ interface ScriptedRun {
   plugin: ReturnType<typeof makeHoudiniPlugin>
   /** Every `quotes` URL requested, in order. */
   quoteUrls: string[]
-  /** Every `tokens` URL requested, in order, to prove lookups are cached. */
-  tokenUrls: string[]
+  /** Every info server asset-table URL requested, to prove it is cached. */
+  assetUrls: string[]
+  /** The options of every asset-table request, to prove what they carry. */
+  assetOptions: unknown[]
   /** Every `exchanges` body posted, in order. */
   orderBodies: string[]
   /** Every `dex/confirmTx` body posted, in order. */
   confirmBodies: string[]
   warnings: string[]
+  /** Plain log lines, which ask nothing of a reader. */
+  notes: string[]
 }
+
+/** What an info server without the asset route answers with. */
+const HTML_PAGE =
+  '<!DOCTYPE html>\n<html lang="en">\n<body>\n<pre>Cannot GET /v1/houdiniAssets</pre>\n</body>\n</html>\n'
 
 /**
  * A plugin whose every HTTP call is answered locally.
@@ -604,14 +679,14 @@ interface ScriptedRun {
  */
 const makeScriptedPlugin = (script: Script): ScriptedRun => {
   const {
-    nativeAddress,
     quotes,
     quoteStatuses = [200],
-    unservedChains = [],
-    chainAliases = {},
+    assetBodies = [SCRIPTED_ASSETS],
+    assetDelays = [0],
+    assetBodyStalls = false,
     orderError,
     orderStatuses = [200],
-    tokenStatuses = [200],
+    assetStatuses = [200],
     retryAfter,
     orderOverrides = {},
     dexMetadata = {},
@@ -620,18 +695,21 @@ const makeScriptedPlugin = (script: Script): ScriptedRun => {
   const run: ScriptedRun = {
     plugin: (undefined as unknown) as ReturnType<typeof makeHoudiniPlugin>,
     quoteUrls: [],
-    tokenUrls: [],
+    assetUrls: [],
+    assetOptions: [],
     orderBodies: [],
     confirmBodies: [],
-    warnings: []
+    warnings: [],
+    notes: []
   }
   let quoteCall = 0
-  let tokenCall = 0
+  let assetCall = 0
+  let assetBodyCall = 0
   let orderCall = 0
   let confirmCall = 0
 
   const reply = (status: number, body: unknown): FetchResponseLike => {
-    const text = JSON.stringify(body)
+    const text = body === HTML_PAGE ? HTML_PAGE : JSON.stringify(body)
     return {
       ok: status >= 200 && status < 300,
       status,
@@ -644,40 +722,27 @@ const makeScriptedPlugin = (script: Script): ScriptedRun => {
     url: string,
     opts: { method?: string; body?: string } = {}
   ): Promise<FetchResponseLike> => {
-    const path = url.slice(url.indexOf('/v2/') + 4)
-
-    if (path.startsWith('tokens')) {
-      run.tokenUrls.push(path)
-      const tokenStatus =
-        tokenStatuses[Math.min(tokenCall++, tokenStatuses.length - 1)]
-      if (tokenStatus !== 200) return reply(tokenStatus, { message: 'nope' })
-      const chain = /chain=([^&]*)/.exec(path)?.[1] ?? ''
-      if (unservedChains.includes(chain)) {
-        // The provider answers, it just has no native to offer:
-        return reply(200, { tokens: [] })
+    if (url.endsWith('/v1/houdiniAssets')) {
+      run.assetUrls.push(url)
+      run.assetOptions.push(opts)
+      const call = assetCall++
+      const assetStatus =
+        assetStatuses[Math.min(call, assetStatuses.length - 1)]
+      const delay = assetDelays[Math.min(call, assetDelays.length - 1)]
+      if (delay === Infinity) return await new Promise(() => {})
+      if (delay > 0) await sleep(delay)
+      if (assetStatus !== 200) return reply(assetStatus, HTML_PAGE)
+      const response = reply(
+        200,
+        assetBodies[Math.min(assetBodyCall++, assetBodies.length - 1)]
+      )
+      if (assetBodyStalls) {
+        response.text = async () => await new Promise(() => {})
       }
-      const rowChain = chainAliases[chain] ?? chain
-      const native = {
-        id: `${chain}-native`,
-        address: nativeAddress,
-        chain: rowChain
-      }
-      // `mainnet=true` answers with the chain's coin alone, as the live API
-      // does, whatever that coin's address field says:
-      if (path.includes('mainnet=true')) return reply(200, { tokens: [native] })
-      return reply(200, {
-        tokens: [
-          // A contract token on the same chain, to prove an address match is
-          // picking the right entry rather than the first one:
-          {
-            id: `${chain}-token`,
-            address: '0x0000000000000000000000000000000000000001',
-            chain: rowChain
-          },
-          native
-        ]
-      })
+      return response
     }
+
+    const path = url.slice(url.indexOf('/v2/') + 4)
 
     if (path.startsWith('quotes')) {
       run.quoteUrls.push(path)
@@ -752,7 +817,10 @@ const makeScriptedPlugin = (script: Script): ScriptedRun => {
     throw new Error(`Unscripted Houdini path: ${path}`)
   }
 
-  const log = Object.assign(() => {}, {
+  const note = (...args: unknown[]): void => {
+    run.notes.push(args.map(String).join(' '))
+  }
+  const log = Object.assign(note, {
     warn: (...args: unknown[]) => {
       run.warnings.push(args.map(String).join(' '))
     },
@@ -770,13 +838,73 @@ const makeScriptedPlugin = (script: Script): ScriptedRun => {
   return run
 }
 
+/** Lets background work that waits on no timer run to its end. */
+const settle = async (): Promise<void> => {
+  for (let turn = 0; turn < 5; ++turn) {
+    await new Promise(resolve => setImmediate(resolve))
+  }
+}
+
+/**
+ * Runs `body` with `Date.now` reporting a time `offsetMs` in the future, so a
+ * cache expiry can be crossed without waiting it out.
+ */
+const withClockAhead = async (
+  offsetMs: number,
+  body: () => Promise<void>
+): Promise<void> => {
+  const realNow = Date.now
+  Date.now = () => realNow() + offsetMs
+  try {
+    await body()
+  } finally {
+    Date.now = realNow
+  }
+}
+
+/**
+ * Runs `body` on virtual timers: whenever the pending work goes quiet, the
+ * timer due soonest fires at once. The plugin's 5 and 10 second limits are
+ * crossed in order without waiting, however slow the machine is.
+ */
+const withVirtualTimers = async (body: () => Promise<void>): Promise<void> => {
+  const realSetTimeout = global.setTimeout
+  const timers: Array<{ due: number; callback: () => void }> = []
+  const clock = { now: 0, stopped: false }
+  const virtualSetTimeout = (callback: () => void, ms: number = 0): unknown => {
+    const timer = { due: clock.now + ms, callback }
+    timers.push(timer)
+    timers.sort((a, b) => a.due - b.due)
+    return timer
+  }
+  const runTimers = async (): Promise<void> => {
+    while (!clock.stopped) {
+      await new Promise(resolve => setImmediate(resolve))
+      const timer = timers.shift()
+      if (timer == null) continue
+      clock.now = timer.due
+      timer.callback()
+    }
+  }
+
+  global.setTimeout = (virtualSetTimeout as unknown) as typeof setTimeout
+  const timersDone = runTimers()
+  try {
+    await body()
+  } finally {
+    clock.stopped = true
+    global.setTimeout = realSetTimeout
+    await timersDone
+  }
+}
+
 describe('houdini offline behaviors', function () {
   // The rate-limit cases wait out the plugin's own backoff (1s, 2s, 4s):
   this.timeout(30000)
 
   const capture: SpendCapture = {}
 
-  /** Sonic and Stellar are two of the empty-string-native chains. */
+  /** One EVM and one memo chain, both in the scripted asset table. */
   const sonicWallet = makeFakeWallet(
     {
       pluginId: 'sonic',
@@ -784,7 +912,23 @@ describe('houdini offline behaviors', function () {
       decimals: 18,
       address: '0x1111111111111111111111111111111111111111',
       balance: SONIC_NATIVE_AMOUNT,
-      evmChainId: 146
+      evmChainId: 146,
+      tokens: {
+        [SONIC_TOKEN_ID]: {
+          currencyCode: 'USDC',
+          denominations: [{ name: 'USDC', multiplier: '1000000' }]
+        },
+        // Tokens the wallet holds but the info server does not list:
+        ...Object.fromEntries(
+          UNLISTED_SONIC_TOKEN_IDS.map(tokenId => [
+            tokenId,
+            {
+              currencyCode: 'UNL',
+              denominations: [{ name: 'UNL', multiplier: '1' }]
+            }
+          ])
+        )
+      }
     },
     capture
   )
@@ -846,15 +990,8 @@ describe('houdini offline behaviors', function () {
     })
   }
 
-  it('resolves a native coin whose contract address is an empty string', async function () {
-    // Both sides of this pair are chains Houdini reports with `address: ""`,
-    // and `"" == null` is false, so a native lookup that tests the address
-    // finds nothing for either and every quote fails before reaching the
-    // provider.
-    const run = makeScriptedPlugin({
-      nativeAddress: '',
-      quotes: [privateQuote]
-    })
+  it('resolves both legs to the ids the info server lists', async function () {
+    const run = makeScriptedPlugin({ quotes: [privateQuote] })
     const quote = await quoteSonicToStellar(run)
 
     expect(quote.pluginId).equals('houdini')
@@ -863,40 +1000,12 @@ describe('houdini offline behaviors', function () {
     expect(run.quoteUrls[0]).contains('to=xlm-native')
   })
 
-  it('resolves a native coin whose contract address is null', async function () {
-    const run = makeScriptedPlugin({
-      nativeAddress: null,
-      quotes: [privateQuote]
-    })
-    await quoteSonicToStellar(run)
-    expect(run.quoteUrls[0]).contains('from=sonic-native')
-  })
-
-  it('resolves a native coin that carries a contract-style address', async function () {
-    // TON's coin is listed with an address (`EQAA...M9c`) exactly like a
-    // token. The lookup asks for the chain's coin with `mainnet=true`, so the
-    // row it gets back is the native whatever its address field holds.
-    const run = makeScriptedPlugin({
-      nativeAddress: 'EQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM9c',
-      quotes: [privateQuote]
-    })
-    await quoteSonicToStellar(run)
-    expect(run.quoteUrls[0]).contains('from=sonic-native')
-    expect(run.quoteUrls[0]).contains('to=xlm-native')
-  })
-
-  it('resolves a native coin whose rows name the chain differently', async function () {
-    // The provider does not always echo the chain it was asked about: a
-    // `bitcoincash` query answers with rows on `bch`. A lookup that matched
-    // rows against the queried name discarded the only row returned, so BCH
-    // could never be quoted in either direction.
-    const run = makeScriptedPlugin({
-      nativeAddress: null,
-      quotes: [privateQuote],
-      chainAliases: { sonic: 'sonic-mainnet', xlm: 'stellar' }
-    })
-    await quoteSonicToStellar(run)
-    expect(run.quoteUrls[0]).contains('from=sonic-native')
+  it('resolves a token by its Edge tokenId', async function () {
+    // The table is keyed by tokenId, so a token needs no contract-address
+    // lookup against the provider: the id comes straight off the table.
+    const run = makeScriptedPlugin({ quotes: [privateQuote] })
+    await quoteSonicToStellar(run, { fromTokenId: SONIC_TOKEN_ID })
+    expect(run.quoteUrls[0]).contains('from=sonic-usdc')
     expect(run.quoteUrls[0]).contains('to=xlm-native')
   })
 
@@ -905,7 +1014,6 @@ describe('houdini offline behaviors', function () {
     // dex routes only. Handing one of those to a caller that asked for privacy
     // would be a downgrade it cannot detect, so the plugin declines instead.
     const run = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [standardQuote, dexQuote]
     })
     let error: unknown
@@ -921,7 +1029,6 @@ describe('houdini offline behaviors', function () {
 
   it('takes a standard route when privacy was not requested', async function () {
     const run = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [standardQuote, dexQuote]
     })
     await quoteSonicToStellar(run)
@@ -932,7 +1039,6 @@ describe('houdini offline behaviors', function () {
     // The standard quote pays out more here. Privacy still wins the ranking,
     // because a transparent route is not a cheaper version of a private one.
     const run = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [standardQuote, privateQuote]
     })
     await quoteSonicToStellar(run)
@@ -943,7 +1049,7 @@ describe('houdini offline behaviors', function () {
     // Some destinations are served by dex routes alone (every route into
     // Monad is one). A plain request takes one when nothing else is on offer:
     // the wallet signs the router call itself and reports the txid after.
-    const run = makeScriptedPlugin({ nativeAddress: '', quotes: [dexQuote] })
+    const run = makeScriptedPlugin({ quotes: [dexQuote] })
     const quote = await quoteSonicToStellar(run)
 
     const orderBody = JSON.parse(run.orderBodies[0])
@@ -966,7 +1072,6 @@ describe('houdini offline behaviors', function () {
     // The transaction is already out, so the report is retried rather than
     // dropped on the first 5xx.
     const run = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [dexQuote],
       confirmStatuses: [503, 200]
     })
@@ -984,7 +1089,6 @@ describe('houdini offline behaviors', function () {
 
   it('completes the send when a dex confirmation never lands', async function () {
     const run = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [dexQuote],
       confirmStatuses: [500]
     })
@@ -1001,7 +1105,6 @@ describe('houdini offline behaviors', function () {
 
   it('does not retry a dex confirmation the provider refused', async function () {
     const run = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [dexQuote],
       confirmStatuses: [400]
     })
@@ -1013,7 +1116,6 @@ describe('houdini offline behaviors', function () {
 
   it('declines a dex route that needs a token approval first', async function () {
     const run = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [{ ...dexQuote, requiresApproval: true }]
     })
     let error: unknown
@@ -1025,7 +1127,7 @@ describe('houdini offline behaviors', function () {
   })
 
   it('declines a dex route from a coin on a chain that is not EVM', async function () {
-    const run = makeScriptedPlugin({ nativeAddress: '', quotes: [dexQuote] })
+    const run = makeScriptedPlugin({ quotes: [dexQuote] })
     let error: unknown
     await quoteSonicToStellar(run, {
       fromWallet: stellarWallet,
@@ -1040,7 +1142,6 @@ describe('houdini offline behaviors', function () {
 
   it('declines a dex route that Houdini would broadcast itself', async function () {
     const run = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [dexQuote],
       dexMetadata: { offChain: true }
     })
@@ -1053,7 +1154,6 @@ describe('houdini offline behaviors', function () {
 
   it('refuses a dex transaction value above the requested amount', async function () {
     const run = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [dexQuote],
       dexMetadata: { value: '1300000000000000000001' }
     })
@@ -1069,7 +1169,6 @@ describe('houdini offline behaviors', function () {
     // every other plugin. Routing an asset to itself through the mixer is what
     // Houdini is for, so a private request opts out of that half of the guard.
     const run = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [privateQuote]
     })
     const quote = await quoteSonicToStellar(run, ({
@@ -1080,16 +1179,10 @@ describe('houdini offline behaviors', function () {
   })
 
   it('declines a chain the provider serves no native coin for', async function () {
-    // Houdini lists celo, fantom and polkadot but has no mainnet native for
-    // any of them. The chain table does not encode that: the decline comes
-    // from the token lookup finding nothing, which is the same
-    // `SwapCurrencyError` the whitelist check raises, so the aggregator moves
-    // on to another provider either way.
-    const run = makeScriptedPlugin({
-      nativeAddress: '',
-      quotes: [privateQuote],
-      unservedChains: ['celo']
-    })
+    // Houdini lists celo tokens but no celo coin. The table says so by leaving
+    // `coin` out, and the decline is the same `SwapCurrencyError` any
+    // unlisted asset gets, so the aggregator moves on to another provider.
+    const run = makeScriptedPlugin({ quotes: [privateQuote] })
     let error: unknown
     await quoteSonicToStellar(run, { toWallet: celoWallet }).catch(
       (caught: unknown) => {
@@ -1101,44 +1194,439 @@ describe('houdini offline behaviors', function () {
     expect(run.quoteUrls).deep.equals([])
   })
 
-  it('asks about an unserved chain once, then remembers', async function () {
-    // The miss is the expensive part: without caching it, every quote naming
-    // an unserved chain spends another call against a rate-limited API to be
-    // told the same thing. Caching it is what lets the chain table stay a
-    // name map instead of a hand-maintained list of what is served.
-    const run = makeScriptedPlugin({
-      nativeAddress: '',
-      quotes: [privateQuote],
-      unservedChains: ['celo']
-    })
-    const swallow = (): void => {}
-    await quoteSonicToStellar(run, { toWallet: celoWallet }).catch(swallow)
-    const afterFirst = run.tokenUrls.filter(url => url.includes('chain=celo'))
-      .length
-    await quoteSonicToStellar(run, { toWallet: celoWallet }).catch(swallow)
-    const afterSecond = run.tokenUrls.filter(url => url.includes('chain=celo'))
-      .length
-
-    expect(afterFirst).equals(1)
-    expect(afterSecond).equals(1)
+  it('declines a token the info server does not list', async function () {
+    // `constructor` proves the lookup reads only the table's own keys, not
+    // something inherited from `Object.prototype`.
+    const run = makeScriptedPlugin({ quotes: [privateQuote] })
+    for (const tokenId of UNLISTED_SONIC_TOKEN_IDS) {
+      let error: unknown
+      await quoteSonicToStellar(run, { fromTokenId: tokenId }).catch(
+        (caught: unknown) => {
+          error = caught
+        }
+      )
+      expect(String(error)).contains('SwapCurrencyError')
+    }
+    expect(run.quoteUrls).deep.equals([])
   })
 
-  it('does not cache a lookup the provider failed to answer', async function () {
-    // A rate limit or a server error says nothing about whether the chain is
-    // served. Caching that would turn one bad minute into a chain that stays
-    // dead for the rest of the session.
-    const run = makeScriptedPlugin({
-      nativeAddress: '',
-      quotes: [privateQuote],
-      tokenStatuses: [500, 200]
-    })
-    const swallow = (): void => {}
-    await quoteSonicToStellar(run).catch(swallow)
-    const afterFailure = run.tokenUrls.length
-    await quoteSonicToStellar(run).catch(swallow)
+  it('loads the asset table once across quotes, concurrent or not', async function () {
+    const run = makeScriptedPlugin({ quotes: [privateQuote] })
+    await Promise.all([quoteSonicToStellar(run), quoteSonicToStellar(run)])
+    await quoteSonicToStellar(run)
+    expect(run.assetUrls.length).equals(1)
+  })
 
-    expect(afterFailure).is.greaterThan(0)
-    expect(run.tokenUrls.length).is.greaterThan(afterFailure)
+  it('keeps the Houdini credentials out of the info server request', async function () {
+    const run = makeScriptedPlugin({ quotes: [privateQuote] })
+    await quoteSonicToStellar(run)
+    expect(run.assetOptions).deep.equals([{}])
+  })
+
+  it('declines an unlisted chain before reading its address', async function () {
+    const run = makeScriptedPlugin({ quotes: [privateQuote] })
+    const unlistedWallet: EdgeCurrencyWallet = {
+      ...makeFakeWallet(
+        { pluginId: 'zano', currencyCode: 'ZANO', decimals: 12, address: 'Zx' },
+        capture
+      ),
+      getAddresses: async () => {
+        throw new Error('address read failed')
+      }
+    }
+    let error: unknown
+    await quoteSonicToStellar(run, { toWallet: unlistedWallet }).catch(
+      (caught: unknown) => {
+        error = caught
+      }
+    )
+    expect(String(error)).contains('SwapCurrencyError')
+  })
+
+  it('refetches the asset table once it expires', async function () {
+    // The second table lists a coin the first one lacks and drops another:
+    const { stellar, sonic, zcash } = SCRIPTED_ASSETS
+    const run = makeScriptedPlugin({
+      quotes: [privateQuote],
+      assetBodies: [
+        { sonic, stellar },
+        { sonic, zcash }
+      ]
+    })
+    const zcashWallet = makeFakeWallet(
+      {
+        pluginId: 'zcash',
+        currencyCode: 'ZEC',
+        decimals: 8,
+        address: ZCASH_TRANSPARENT_ADDRESS
+      },
+      capture
+    )
+    const outcome = async (toWallet: EdgeCurrencyWallet): Promise<string> =>
+      await quoteSonicToStellar(run, { toWallet }).then(
+        quote => quote.pluginId,
+        (error: unknown) => String(error)
+      )
+
+    expect(await outcome(stellarWallet)).equals('houdini')
+    await withClockAhead(9 * 60 * 1000, async () => {
+      expect(await outcome(zcashWallet)).contains('SwapCurrencyError')
+      expect(run.assetUrls.length).equals(1)
+    })
+    await withClockAhead(11 * 60 * 1000, async () => {
+      // The expired copy answers this quote and starts the refresh:
+      expect(await outcome(stellarWallet)).equals('houdini')
+      await settle()
+      expect(await outcome(zcashWallet)).equals('houdini')
+      expect(await outcome(stellarWallet)).contains('SwapCurrencyError')
+    })
+    expect(run.assetUrls.length).equals(2)
+  })
+
+  it('quotes from the expired table while a refresh hangs', async function () {
+    const run = makeScriptedPlugin({
+      quotes: [privateQuote],
+      assetDelays: [0, Infinity]
+    })
+    await quoteSonicToStellar(run)
+    await withClockAhead(11 * 60 * 1000, async () => {
+      const quote = await quoteSonicToStellar(run)
+      expect(quote.pluginId).equals('houdini')
+    })
+    expect(run.assetUrls.length).equals(2)
+  })
+
+  it('asks the other info server when the first answers with an unusable body', async function () {
+    // The last one has a chain, but no id the plugin can use:
+    const noUsableId = { sonic: { coin: { id: 'x' }, tokens: {} } }
+    for (const badBody of ['<html>', { error: 'x' }, {}, noUsableId]) {
+      const run = makeScriptedPlugin({
+        quotes: [privateQuote],
+        assetBodies: [badBody, SCRIPTED_ASSETS]
+      })
+      const quote = await quoteSonicToStellar(run)
+      expect(quote.pluginId).equals('houdini')
+      expect(new Set(run.assetUrls).size).equals(2)
+    }
+  })
+
+  it('skips malformed asset entries and keeps the rest', async function () {
+    const { sonic, stellar } = SCRIPTED_ASSETS
+    const run = makeScriptedPlugin({
+      quotes: [privateQuote],
+      assetBodies: [
+        {
+          sonic: { ...sonic, tokens: { [SONIC_TOKEN_ID]: { houdiniId: '' } } },
+          // The plugin does not read the chain name, so it may be absent:
+          stellar: { coin: stellar.coin, tokens: {} },
+          zcash: { chain: 'zcash' },
+          celo: { coin: { houdiniId: '' }, tokens: {} }
+        }
+      ]
+    })
+    const quote = await quoteSonicToStellar(run)
+    expect(quote.pluginId).equals('houdini')
+    expect(run.warnings).deep.equals([
+      `Houdini asset list has 3 malformed entries: sonic ${SONIC_TOKEN_ID}, zcash, celo coin`
+    ])
+
+    const zcashWallet = makeFakeWallet(
+      {
+        pluginId: 'zcash',
+        currencyCode: 'ZEC',
+        decimals: 8,
+        address: ZCASH_TRANSPARENT_ADDRESS
+      },
+      capture
+    )
+    for (const overrides of [
+      { fromTokenId: SONIC_TOKEN_ID },
+      { toWallet: zcashWallet }
+    ]) {
+      let error: unknown
+      await quoteSonicToStellar(run, overrides).catch((caught: unknown) => {
+        error = caught
+      })
+      expect(String(error)).contains('SwapCurrencyError')
+    }
+    expect(run.quoteUrls.length).equals(1)
+  })
+
+  it('logs the malformed asset entries only when they change', async function () {
+    const { sonic, stellar } = SCRIPTED_ASSETS
+    const malformed = { sonic, stellar, zcash: { coin: {}, tokens: {} } }
+    // The same count as above, but another asset:
+    const other = { sonic, stellar, celo: { coin: {}, tokens: {} } }
+    const run = makeScriptedPlugin({
+      quotes: [privateQuote],
+      assetBodies: [malformed, malformed, other, SCRIPTED_ASSETS]
+    })
+    await quoteSonicToStellar(run)
+    for (const minutes of [11, 22, 33]) {
+      await withClockAhead(minutes * 60 * 1000, async () => {
+        await quoteSonicToStellar(run)
+        await settle()
+      })
+    }
+    expect(run.assetUrls.length).equals(4)
+    expect(run.warnings).deep.equals([
+      'Houdini asset list has 1 malformed entries: zcash coin',
+      'Houdini asset list has 1 malformed entries: celo coin'
+    ])
+    expect(run.notes).deep.equals([
+      'Houdini asset list has no malformed entries'
+    ])
+  })
+
+  it('names at most ten malformed asset entries', async function () {
+    const badTokens = Object.fromEntries(
+      Array.from({ length: 12 }, (_, index) => [`token${index}`, {}])
+    )
+    const run = makeScriptedPlugin({
+      quotes: [privateQuote],
+      assetBodies: [{ ...SCRIPTED_ASSETS, celo: { tokens: badTokens } }]
+    })
+    await quoteSonicToStellar(run)
+    expect(run.warnings.length).equals(1)
+    expect(run.warnings[0]).contains('12 malformed entries')
+    expect(run.warnings[0]).contains('celo token9 and 2 more')
+  })
+
+  it('asks the other info server when the first answers with an error', async function () {
+    const run = makeScriptedPlugin({
+      quotes: [privateQuote],
+      assetStatuses: [503, 200]
+    })
+    const quote = await quoteSonicToStellar(run)
+    expect(quote.pluginId).equals('houdini')
+    expect(new Set(run.assetUrls).size).equals(2)
+  })
+
+  it('asks the other info server when the first never answers', async function () {
+    const run = makeScriptedPlugin({
+      quotes: [privateQuote],
+      // The second server needs a second of its own, past the 5 the first had:
+      assetDelays: [Infinity, 1000]
+    })
+    await withVirtualTimers(async () => {
+      const quote = await quoteSonicToStellar(run)
+      expect(quote.pluginId).equals('houdini')
+    })
+    expect(new Set(run.assetUrls).size).equals(2)
+  })
+
+  it('fails the load when the first info server errors after 5 seconds', async function () {
+    // `asyncWaterfall` drops the second server's pending answer here. The
+    // quote must still end, with the error that names the info server.
+    const run = makeScriptedPlugin({
+      quotes: [privateQuote],
+      assetStatuses: [503, 200],
+      assetDelays: [6000, 2000]
+    })
+    await withVirtualTimers(async () => {
+      let error: unknown
+      await quoteSonicToStellar(run).catch((caught: unknown) => {
+        error = caught
+      })
+      expect(String(error)).contains('Edge info server')
+    })
+    expect(run.assetUrls.length).equals(2)
+  })
+
+  it('gives up on an asset table whose body never arrives', async function () {
+    const run = makeScriptedPlugin({
+      quotes: [privateQuote],
+      assetBodyStalls: true
+    })
+    await withVirtualTimers(async () => {
+      for (let loads = 1; loads <= 2; ++loads) {
+        let error: unknown
+        await quoteSonicToStellar(run).catch((caught: unknown) => {
+          error = caught
+        })
+        for (const server of INFO_SERVERS) {
+          expect(String(error)).contains(`${server} no answer`)
+        }
+        // Each load asks both servers, and the next quote starts another:
+        expect(run.assetUrls.length).equals(2 * loads)
+      }
+    })
+  })
+
+  it('names a silent info server beside one that failed', async function () {
+    const run = makeScriptedPlugin({
+      quotes: [privateQuote],
+      assetStatuses: [503],
+      assetDelays: [0, Infinity]
+    })
+    let error: unknown
+    await withVirtualTimers(async () => {
+      await quoteSonicToStellar(run).catch((caught: unknown) => {
+        error = caught
+      })
+    })
+    const [failed, silent] = run.assetUrls.map(url => new URL(url).origin)
+    expect(String(error)).contains(
+      `info server: ${failed} HTTP 503; ${silent} no answer`
+    )
+  })
+
+  it('treats an empty asset table as a failed load', async function () {
+    const run = makeScriptedPlugin({
+      quotes: [privateQuote],
+      assetBodies: [{}, {}, SCRIPTED_ASSETS, {}]
+    })
+    let error: unknown
+    await quoteSonicToStellar(run).catch((caught: unknown) => {
+      error = caught
+    })
+    expect(String(error)).contains('empty asset list')
+    expect(String(error)).does.not.contain('SwapCurrencyError')
+
+    // Nothing was cached, and a loaded table outlives a later empty one:
+    await quoteSonicToStellar(run)
+    await withClockAhead(11 * 60 * 1000, async () => {
+      const quote = await quoteSonicToStellar(run)
+      expect(quote.pluginId).equals('houdini')
+      await settle()
+      await quoteSonicToStellar(run)
+    })
+    expect(run.assetUrls.length).equals(5)
+  })
+
+  it('keeps the loaded table when a refresh fails, then retries later', async function () {
+    // An info server outage after a good load must not take Houdini offline:
+    // the last good copy keeps quoting, and the refresh is retried after a
+    // short hold rather than on every quote.
+    const run = makeScriptedPlugin({
+      quotes: [privateQuote],
+      assetStatuses: [200, 503, 503, 503, 503, 200]
+    })
+    const quoteAt = async (minutes: number): Promise<void> =>
+      await withClockAhead(minutes * 60 * 1000, async () => {
+        const quote = await quoteSonicToStellar(run)
+        expect(quote.pluginId).equals('houdini')
+        await settle()
+      })
+
+    await quoteAt(0)
+    await quoteAt(11)
+    expect(run.assetUrls.length).equals(3)
+    const outage = INFO_SERVERS.map(
+      server =>
+        `Houdini asset list failed to load from ${server}: HTTP 503, sent: `
+    )
+    expect(run.warnings.length).equals(outage.length)
+    for (const line of outage) {
+      expect(run.warnings.some(text => text.startsWith(line))).equals(true)
+    }
+
+    // Inside the hold, no new fetch:
+    await quoteAt(11.5)
+    expect(run.assetUrls.length).equals(3)
+
+    // The outage goes on without a second warning, then its end is logged:
+    await quoteAt(13)
+    expect(run.assetUrls.length).equals(5)
+    expect(run.warnings.length).equals(outage.length)
+    await quoteAt(15)
+    expect(run.assetUrls.length).equals(6)
+    expect(run.warnings.length).equals(outage.length)
+    const server = new URL(run.assetUrls[5]).origin
+    expect(run.notes).deep.equals([
+      `Houdini asset list loads again from ${server}`
+    ])
+  })
+
+  it('blames the info server when no table was ever loaded', async function () {
+    // With nothing loaded there is no way to tell a routable pair from an
+    // unroutable one, so the error names the outage rather than declining the
+    // pair, and the next quote tries the fetch again.
+    const run = makeScriptedPlugin({
+      quotes: [privateQuote],
+      assetStatuses: [503, 503, 200]
+    })
+    const error = await quoteSonicToStellar(run).then(
+      () => undefined,
+      (error: unknown) => error
+    )
+
+    expect(error == null).equals(false)
+    expect(String(error)).does.not.contain('SwapCurrencyError')
+    expect(String(error)).contains(
+      'HoudiniSwap could not load its asset list from the Edge info server: https://info'
+    )
+    // The app shows this text, so it names the status and not the HTML body:
+    for (const server of INFO_SERVERS) {
+      expect(String(error)).contains(`${server} HTTP 503`)
+    }
+    expect(String(error)).does.not.contain('<')
+    expect(run.quoteUrls).deep.equals([])
+
+    const quote = await quoteSonicToStellar(run)
+    expect(quote.pluginId).equals('houdini')
+    expect(run.assetUrls.length).equals(3)
+  })
+
+  it('names a reply that is not an asset table without quoting it', async function () {
+    // A proxy can answer 200 with its own page. V8 quotes the text it cannot
+    // parse in the error it throws, and a cleaner quotes a string it refuses.
+    const text = 'Service unavailable'
+    for (const body of [HTML_PAGE, text]) {
+      const run = makeScriptedPlugin({
+        quotes: [privateQuote],
+        assetBodies: [body]
+      })
+      const error = await quoteSonicToStellar(run).then(
+        () => undefined,
+        (error: unknown) => error
+      )
+
+      for (const server of INFO_SERVERS) {
+        expect(String(error)).contains(
+          `${server} the reply is not an asset list`
+        )
+      }
+      expect(String(error)).does.not.contain('<')
+      expect(String(error)).does.not.contain(text)
+      // The log does say what the server sent:
+      const sent = body === text ? JSON.stringify(text) : body
+      expect(run.warnings).has.members(
+        INFO_SERVERS.map(
+          server =>
+            `Houdini asset list failed to load from ${server}: the reply is not an asset list, sent: ${sent.slice(
+              0,
+              200
+            )}`
+        )
+      )
+      expect(run.assetUrls.length).equals(2)
+    }
+  })
+
+  it('logs a server that fails while the other one serves the list', async function () {
+    const refusals = [
+      { status: 404, body: SCRIPTED_ASSETS, reason: 'HTTP 404' },
+      {
+        status: 200,
+        body: { error: 'Internal' },
+        reason: 'empty asset list (1 malformed entries)'
+      }
+    ]
+    for (const { status, body, reason } of refusals) {
+      const run = makeScriptedPlugin({
+        quotes: [privateQuote],
+        assetStatuses: [status, 200],
+        assetBodies: [body, SCRIPTED_ASSETS]
+      })
+      const quote = await quoteSonicToStellar(run)
+      expect(quote.pluginId).equals('houdini')
+      const server = new URL(run.assetUrls[0]).origin
+      expect(run.warnings.length).equals(1)
+      expect(run.warnings[0]).contains(
+        `failed to load from ${server}: ${reason}, sent: `
+      )
+    }
   })
 
   it('reads the quote expiry the API actually sends', function () {
@@ -1164,7 +1652,6 @@ describe('houdini offline behaviors', function () {
     // expired quote, so the rate limit is reported straight away instead.
     const start = Date.now()
     const run = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [
         {
           ...privateQuote,
@@ -1192,7 +1679,6 @@ describe('houdini offline behaviors', function () {
     // Failed" and puts the real reason under `fields.<name>.message`, so
     // reading the top level alone told the user nothing they could act on.
     const run = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [privateQuote],
       orderError: {
         code: 'VALIDATION_ERROR',
@@ -1213,7 +1699,6 @@ describe('houdini offline behaviors', function () {
     // A rejected payout address comes back under both `body.addressTo` and
     // `addressTo`, which read as "maxLength 200; maxLength 200".
     const run = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [privateQuote],
       orderError: {
         code: 'VALIDATION_ERROR',
@@ -1250,7 +1735,6 @@ describe('houdini offline behaviors', function () {
       ]
     })
     const run = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [privateQuote]
     })
     await quoteSonicToStellar(run, ({
@@ -1291,7 +1775,6 @@ describe('houdini offline behaviors', function () {
       capture
     )
     const run = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [privateQuote]
     })
     await quoteSonicToStellar(run, { toWallet: zcashWallet })
@@ -1312,7 +1795,6 @@ describe('houdini offline behaviors', function () {
         toAddress
       })
       const run = makeScriptedPlugin({
-        nativeAddress: '',
         quotes: [privateQuote]
       })
       const error = await quoteSonicToStellar(run, ({
@@ -1336,7 +1818,6 @@ describe('houdini offline behaviors', function () {
     // spends one of Houdini's one-per-minute exchange slots, so the real
     // create is rate limited and the whole max quote stalls for the window.
     const run = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [privateQuote]
     })
     await quoteSonicToStellar(run, { quoteFor: 'max' })
@@ -1351,7 +1832,6 @@ describe('houdini offline behaviors', function () {
     // which escapes `getMaxSwappable` and fails every max swap from an EVM
     // wallet unless the probe's spendInfo opts out of the checks.
     const run = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [privateQuote]
     })
     await quoteSonicToStellar(run, { quoteFor: 'max' })
@@ -1377,7 +1857,6 @@ describe('houdini offline behaviors', function () {
       capture
     )
     const run = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [{ ...privateQuote, min: 1, max: 1000 }],
       // The scripted exchange echoes the quote's `amountIn` for every request,
       // so the real (trimmed) create needs the trimmed amount spelled out. A
@@ -1406,7 +1885,6 @@ describe('houdini offline behaviors', function () {
     // signed spend, so a response asking for more of the source asset than the
     // user requested must not reach `makeSpend`.
     const run = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [privateQuote],
       orderOverrides: { inAmount: 2600 }
     })
@@ -1425,7 +1903,6 @@ describe('houdini offline behaviors', function () {
     // valid tag `0` is numeric too. A string-only cleaner rejects both, taking
     // the whole order down; a blank one becomes an empty memo on the deposit.
     const numeric = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [privateQuote],
       orderOverrides: { depositTag: 0 }
     })
@@ -1433,7 +1910,6 @@ describe('houdini offline behaviors', function () {
     expect(numeric.orderBodies.length).equals(1)
 
     const blank = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [privateQuote],
       orderOverrides: { depositTag: '' }
     })
@@ -1466,7 +1942,6 @@ describe('houdini offline behaviors', function () {
       )
 
     const belowRun = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [{ ...privateQuote, min: 1.00000004, max: 1000 }]
     })
     let belowError: any
@@ -1480,7 +1955,6 @@ describe('houdini offline behaviors', function () {
     expect(belowError?.nativeMin).equals('10000001')
 
     const aboveRun = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [{ ...privateQuote, min: 0.0001, max: 0.90000005 }]
     })
     let aboveError: any
@@ -1502,7 +1976,6 @@ describe('houdini offline behaviors', function () {
     // appeared inside a human-readable message would match a substring test on
     // a response that meant something else.
     const run = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [privateQuote, { ...privateQuote, quoteId: 'q-private-2' }],
       orderStatuses: [409, 200]
     })
@@ -1519,7 +1992,6 @@ describe('houdini offline behaviors', function () {
     // The route's own published `max` is the local bound that remains, and an
     // order asking for more than it must not become a signed spend.
     const run = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [
         {
           ...privateQuote,
@@ -1550,7 +2022,6 @@ describe('houdini offline behaviors', function () {
     // The send amount the route quoted is the bound that remains: an order
     // asking for more than it (beyond rounding) disagrees with its own quote.
     const run = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [
         {
           ...privateQuote,
@@ -1578,7 +2049,6 @@ describe('houdini offline behaviors', function () {
 
   it('accepts a reverse quote order that restates its quote with rounding', async function () {
     const run = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [
         {
           ...privateQuote,
@@ -1602,7 +2072,6 @@ describe('houdini offline behaviors', function () {
     // Every other plugin rejects a swap from an asset to itself as a no-op.
     // Only a private request makes that route worth paying for.
     const run = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [privateQuote]
     })
     const error = await quoteSonicToStellar(run, {
@@ -1629,49 +2098,11 @@ describe('houdini offline behaviors', function () {
     expect(rateLimitDelayMs(9, undefined)).equals(30000)
   })
 
-  it('asks once when both legs of a quote want the same token', async function () {
-    // A quote resolves both legs with `Promise.all`, so a same-asset quote asks
-    // the same question twice at once. Caching only on completion let both
-    // miss and spend two calls against a rate-limited API on one answer.
-    const run = makeScriptedPlugin({
-      nativeAddress: '',
-      quotes: [privateQuote]
-    })
-    const swallow = (): void => {}
-    await quoteSonicToStellar(run, ({
-      toWallet: sonicWallet,
-      privacy: 'required'
-    } as unknown) as Partial<EdgeSwapRequest>).catch(swallow)
-
-    const sonicLookups = run.tokenUrls.filter(url => url.includes('sonic'))
-    expect(sonicLookups.length).equals(1)
-  })
-
-  it('blames the provider when a lookup fails, not the pair', async function () {
-    // Returning a miss on a failed lookup would be indistinguishable from the
-    // provider answering "no such token", so a bad minute at the API would
-    // reach the user as a pair Houdini cannot route.
-    const run = makeScriptedPlugin({
-      nativeAddress: '',
-      quotes: [privateQuote],
-      tokenStatuses: [503]
-    })
-    const error = await quoteSonicToStellar(run).then(
-      () => undefined,
-      (error: unknown) => error
-    )
-
-    expect(error == null).equals(false)
-    expect(String(error)).does.not.contain('SwapCurrencyError')
-    expect(String(error)).contains('503')
-  })
-
   it('reports a floating rate on a forward quote and a fixed one on a reverse quote', async function () {
     // Houdini prices exact-out on fixed-rate quotes alone. A forward quote
     // floats whether the route is private or standard, so labelling every
     // quote fixed showed a locked receive amount for a leg that can still move.
     const forward = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [privateQuote]
     })
     await quoteSonicToStellar(forward)
@@ -1679,7 +2110,6 @@ describe('houdini offline behaviors', function () {
     expect(forwardAction.isEstimate).equals(true)
 
     const reverse = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [{ ...standardQuote, minOut: 0.01, maxOut: 1000 }]
     })
     await quoteSonicToStellar(reverse, {
@@ -1694,7 +2124,6 @@ describe('houdini offline behaviors', function () {
 
   it('names the payout wallet on a swap into one of the user wallets', async function () {
     const run = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [privateQuote]
     })
     await quoteSonicToStellar(run)
@@ -1707,7 +2136,6 @@ describe('houdini offline behaviors', function () {
     // The status page is served by the app host and reads the order id from a
     // query parameter. The marketing site has no order route.
     const run = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [privateQuote]
     })
     await quoteSonicToStellar(run)
@@ -1723,7 +2151,6 @@ describe('houdini offline behaviors', function () {
     // name the flow: only the request's demand does.
     for (const privacy of [undefined, 'required'] as const) {
       const run = makeScriptedPlugin({
-        nativeAddress: '',
         quotes: [privateQuote]
       })
       await quoteSonicToStellar(run, ({
@@ -1749,7 +2176,6 @@ describe('houdini offline behaviors', function () {
 
     for (const privacy of [undefined, 'required'] as const) {
       const run = makeScriptedPlugin({
-        nativeAddress: '',
         quotes: [privateQuote]
       })
       await quoteSonicToStellar(run, ({
@@ -1766,7 +2192,6 @@ describe('houdini offline behaviors', function () {
 
   it('retries a rate-limited call behind the window the API reports', async function () {
     const run = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [privateQuote],
       quoteStatuses: [429, 200],
       retryAfter: 1
@@ -1783,7 +2208,6 @@ describe('houdini offline behaviors', function () {
     // fine, the caller was too fast, and the two failures want different
     // handling from both the user and the send scene pair-capability cache.
     const run = makeScriptedPlugin({
-      nativeAddress: '',
       quotes: [privateQuote],
       quoteStatuses: [429],
       retryAfter: 0

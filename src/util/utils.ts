@@ -11,7 +11,7 @@ import {
 
 import { EdgeSwapRequestPlugin } from '../swap/types'
 import { getCodes } from './swapHelpers'
-const INFO_SERVERS = ['https://info1.edge.app', 'https://info2.edge.app']
+export const INFO_SERVERS = ['https://info1.edge.app', 'https://info2.edge.app']
 const RATES_SERVERS = ['https://rates1.edge.app', 'https://rates2.edge.app']
 const RATES_SERVERS_V3 = ['https://rates3.edge.app', 'https://rates4.edge.app']
 
@@ -27,6 +27,24 @@ export const promiseWithTimeout = async <T>(
     promise.then(v => resolve(v)).catch(e => reject(e))
     setTimeout(() => reject(new Error('PROMISE_TIMEOUT')), timeoutMs)
   })
+}
+
+/**
+ * Wraps a task so that callers arriving while it runs share that run. The next
+ * call after it ends starts a new one.
+ */
+export const shareInFlight = <T>(
+  task: () => Promise<T>
+): (() => Promise<T>) => {
+  let running: Promise<T> | undefined
+  return async () => {
+    if (running == null) {
+      running = task().finally(() => {
+        running = undefined
+      })
+    }
+    return await running
+  }
 }
 
 //
@@ -339,4 +357,9 @@ export function nativeToDenomination(
 ): string {
   const multiplier = getTokenMultiplier(wallet, tokenId)
   return div(nativeAmount, multiplier, multiplier.length)
+}
+
+/** The text of anything thrown, which need not be an `Error`. */
+export function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }
