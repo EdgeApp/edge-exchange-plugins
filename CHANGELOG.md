@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- changed: (HoudiniSwap) Resolve swap assets from the Edge info server
+- changed: (HoudiniSwap) Decline tokens that only have dex routes
+- fixed: (HoudiniSwap) Report limit replies that state no amount as limit errors
+- fixed: (HoudiniSwap) Reject orders for less than the requested amount
+- fixed: (HoudiniSwap) Accept orders whose repeated amount rounds up by a few wei
+- fixed: (HoudiniSwap) Decline dex orders that carry no contract call
+- fixed: (Rango) Stop reporting an inflated minimum when a lookup request fails
+
 ## 2.60.2 (2026-11-10)
 
 - fixed: (XRPDEX) Report unsupported pairs as a currency error, not insufficient funds
