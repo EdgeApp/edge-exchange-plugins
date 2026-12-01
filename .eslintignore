@@ -2,3 +2,5 @@
 /coverage/
 /dist/
 /lib/
+# Typed by @mason/types, which is not on npm:
+/Masonfile.*
