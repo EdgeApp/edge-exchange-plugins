@@ -1,52 +1,11 @@
 import { assert } from 'chai'
-import {
-  EdgeCorePluginOptions,
-  EdgeCurrencyWallet,
-  EdgeSpendInfo,
-  EdgeSwapPlugin,
-  EdgeSwapRequest,
-  EdgeTransaction
-} from 'edge-core-js/types'
+import { EdgeCorePluginOptions, EdgeSwapPlugin } from 'edge-core-js/types'
 import { describe, it } from 'mocha'
 
 import { makeSideshiftPlugin } from '../src/swap/central/sideshift'
+import { makeBtcToEthRequest } from './fakeSwapWallets'
 
 const AFFILIATE_ID = 'test-affiliate'
-const BTC_ADDRESS = 'bc1qtestrefundaddress0000000000000000000000'
-const ETH_ADDRESS = '0x9A5c4A9F9E6f3fC7f8E1B8B0C9d5e6A7B8C9d0E1'
-
-const makeFakeWallet = (
-  pluginId: string,
-  currencyCode: string,
-  address: string,
-  multiplier: string
-): EdgeCurrencyWallet => {
-  const currencyInfo = {
-    pluginId,
-    currencyCode,
-    denominations: [{ name: currencyCode, multiplier }]
-  }
-  return ({
-    id: `${pluginId}-wallet`,
-    currencyInfo,
-    currencyConfig: {
-      // `SwapCurrencyError` reads the pluginId through here.
-      currencyInfo,
-      allTokens: {}
-    },
-    async getAddresses() {
-      return [{ addressType: 'publicAddress', publicAddress: address }]
-    },
-    async makeSpend(spendInfo: EdgeSpendInfo): Promise<EdgeTransaction> {
-      return ({
-        networkFee: '0',
-        savedAction: spendInfo.savedAction,
-        assetAction: spendInfo.assetAction,
-        tokenId: spendInfo.tokenId
-      } as unknown) as EdgeTransaction
-    }
-  } as unknown) as EdgeCurrencyWallet
-}
 
 interface SentRequest {
   path: string
@@ -117,19 +76,7 @@ const makePlugin = (
     log: { warn() {} }
   } as unknown) as EdgeCorePluginOptions)
 
-const request: EdgeSwapRequest = {
-  fromWallet: makeFakeWallet('bitcoin', 'BTC', BTC_ADDRESS, '100000000'),
-  fromTokenId: null,
-  toWallet: makeFakeWallet(
-    'ethereum',
-    'ETH',
-    ETH_ADDRESS,
-    '1000000000000000000'
-  ),
-  toTokenId: null,
-  nativeAmount: '1000000',
-  quoteFor: 'from'
-}
+const request = makeBtcToEthRequest('from')
 
 describe('sideshift', function () {
   it('sends no secret header, even when the host passes one', async function () {
