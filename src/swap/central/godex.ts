@@ -187,8 +187,10 @@ export function makeGodexPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       toAmount = quoteAmount
       endpoint = 'info-revert'
     }
+    // Godex wants affiliate_id on these rate lookups as well as on
+    // /transaction, although its /info and /info-revert docs leave it out:
     const response = await call(uri + endpoint, request, {
-      params: quoteParams
+      params: { ...quoteParams, affiliate_id: initOptions.apiKey }
     })
     const reply = asApiInfo(response)
 
