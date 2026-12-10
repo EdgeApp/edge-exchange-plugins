@@ -25,6 +25,7 @@ import { base64 } from 'rfc4648'
 
 import { lifi as lifiMapping } from '../../mappings/lifi'
 import { div18 } from '../../util/biggystringplus'
+import { edgeServersOf, makeInfoCache } from '../../util/edgeServers'
 import {
   checkInvalidTokenIds,
   getMaxSwappable,
@@ -318,12 +319,12 @@ const asV1Quote = asObject({
 
 type ExchangeInfo = ReturnType<typeof asExchangeInfo>
 
-let exchangeInfo: ExchangeInfo | undefined
-let exchangeInfoLastUpdate: number = 0
+const exchangeInfoCache = makeInfoCache<ExchangeInfo>()
 
 export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
   const { io, log } = opts
   const { affiliateFeeBasis } = asInitOptions(opts.initOptions)
+  const { infoServers } = edgeServersOf(opts.initOptions, log)
   const affiliateFee = div18(affiliateFeeBasis, '10000')
 
   const headers = {
@@ -385,19 +386,21 @@ export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       throw new SwapCurrencyError(swapInfo, request)
     }
 
+    const cachedInfo = exchangeInfoCache(infoServers, appId)
+
     const now = Date.now()
     if (
-      now - exchangeInfoLastUpdate > EXCHANGE_INFO_UPDATE_FREQ_MS ||
-      exchangeInfo == null
+      now - cachedInfo.lastUpdate > EXCHANGE_INFO_UPDATE_FREQ_MS ||
+      cachedInfo.info == null
     ) {
       try {
         const exchangeInfoResponse = await promiseWithTimeout(
-          fetchInfo(fetchCors, `v1/exchangeInfo/${appId}`)
+          fetchInfo(fetchCors, infoServers, `v1/exchangeInfo/${appId}`)
         )
 
         if (exchangeInfoResponse.ok === true) {
-          exchangeInfo = asExchangeInfo(await exchangeInfoResponse.json())
-          exchangeInfoLastUpdate = now
+          cachedInfo.info = asExchangeInfo(await exchangeInfoResponse.json())
+          cachedInfo.lastUpdate = now
         } else {
           // Error is ok. We just use defaults
           const text: string = await exchangeInfoResponse.text()
@@ -414,8 +417,8 @@ export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     }
 
     let slippage: number | undefined
-    if (exchangeInfo != null) {
-      const { lifi } = exchangeInfo.swap.plugins
+    if (cachedInfo.info != null) {
+      const { lifi } = cachedInfo.info.swap.plugins
       lifiServers = lifi?.lifiServers ?? lifiServers
       slippage = lifi?.slippage
     }

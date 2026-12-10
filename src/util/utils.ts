@@ -2,6 +2,7 @@ import { add, div, gt, max, mul, round } from 'biggystring'
 import {
   EdgeCurrencyWallet,
   EdgeFetchFunction,
+  EdgeFetchOptions,
   EdgeFetchResponse,
   EdgeMemoOption,
   EdgeSwapRequest,
@@ -11,9 +12,6 @@ import {
 
 import { EdgeSwapRequestPlugin } from '../swap/types'
 import { getCodes } from './swapHelpers'
-const INFO_SERVERS = ['https://info1.edge.app', 'https://info2.edge.app']
-const RATES_SERVERS = ['https://rates1.edge.app', 'https://rates2.edge.app']
-const RATES_SERVERS_V3 = ['https://rates3.edge.app', 'https://rates4.edge.app']
 
 export interface QueryParams {
   [key: string]: string | number | boolean | null
@@ -107,7 +105,7 @@ export async function asyncWaterfall(
 
 export async function fetchWaterfall(
   fetch: EdgeFetchFunction,
-  servers: string[],
+  servers: readonly string[],
   path: string,
   options?: any,
   timeout: number = 5000
@@ -125,45 +123,55 @@ export async function fetchWaterfall(
 
 async function multiFetch(
   fetch: EdgeFetchFunction,
-  servers: string[],
+  servers: readonly string[],
   path: string,
-  options?: any,
+  options?: EdgeFetchOptions,
   timeout: number = 5000
 ): Promise<any> {
-  if (servers == null) return
+  // An empty waterfall would resolve undefined, failing later at `.ok`:
+  if (servers.length === 0) throw new Error(`No servers for ${path}`)
+  // shuffleArray works in place, and `servers` is a plugin's init option or
+  // a shared default list, so shuffle a copy:
   return await fetchWaterfall(
     fetch,
-    shuffleArray(servers),
+    shuffleArray([...servers]),
     path,
     options,
     timeout
   )
 }
 
+// The Edge server helpers. `servers` has no default, so every call names its
+// list, and a new call site cannot silently skip the plugin's
+// `edgeServersOf` options:
+
 export const fetchInfo = async (
   fetch: EdgeFetchFunction,
+  servers: readonly string[],
   path: string,
-  options?: Object,
+  options?: EdgeFetchOptions,
   timeout?: number
 ): Promise<any> => {
-  return await multiFetch(fetch, INFO_SERVERS, path, options, timeout)
+  return await multiFetch(fetch, servers, path, options, timeout)
 }
 export const fetchRates = async (
   fetch: EdgeFetchFunction,
+  servers: readonly string[],
   path: string,
-  options?: Object,
+  options?: EdgeFetchOptions,
   timeout?: number
 ): Promise<EdgeFetchResponse> => {
-  return await multiFetch(fetch, RATES_SERVERS, path, options, timeout)
+  return await multiFetch(fetch, servers, path, options, timeout)
 }
 
 export const fetchRatesV3 = async (
   fetch: EdgeFetchFunction,
+  servers: readonly string[],
   path: string,
-  options?: Object,
+  options?: EdgeFetchOptions,
   timeout?: number
 ): Promise<EdgeFetchResponse> => {
-  return await multiFetch(fetch, RATES_SERVERS_V3, path, options, timeout)
+  return await multiFetch(fetch, servers, path, options, timeout)
 }
 
 export const prettyLogObject = (val: any): void =>
