@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- added: infoServers, ratesServers and ratesServersV3 init options, defaulting to Edge's production servers, for the plugins that read them
+
 ## 2.64.1 (2026-12-16)
 
 - changed: (Godex) Send affiliate_id on the /info and /info-revert rate requests, as /transaction already does
