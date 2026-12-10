@@ -9,6 +9,15 @@ import {
 import { describe, it } from 'mocha'
 
 import { makeLifiPlugin } from '../src/swap/defi/lifi'
+import { DEFAULT_INFO_SERVERS } from '../src/util/edgeServers'
+import {
+  EXAMPLE_INFO,
+  exampleServerOptions,
+  firstOriginFor,
+  makePluginOptions,
+  makeRecordingFetch,
+  quoteIgnoringResult
+} from './fakeEdgeServers'
 import lifiSolanaQuotes from './lifiSolanaQuotes.json'
 
 const SOLANA_ADDRESS = '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU'
@@ -178,5 +187,42 @@ describe('lifi swaps from a Solana source', function () {
       unsignedTx: usdcToBaseUsdc.transactionRequest.data
     })
     assert.equal(quote.toNativeAmount, usdcToBaseUsdc.estimate.toAmount)
+  })
+})
+
+describe('lifi reads its info servers from init options', function () {
+  const infoOrigin = async (
+    initOptions: object
+  ): Promise<string | undefined> => {
+    const { fetch, uris } = makeRecordingFetch()
+    const request: EdgeSwapRequest = {
+      fromWallet: makeFakeWallet({
+        address: SOLANA_ADDRESS,
+        currencyCode: 'SOL',
+        pluginId: 'solana'
+      }),
+      fromTokenId: null,
+      toWallet: makeFakeWallet({
+        address: EVM_ADDRESS,
+        currencyCode: 'POL',
+        pluginId: 'polygon'
+      }),
+      toTokenId: null,
+      nativeAmount: '1000000000',
+      quoteFor: 'from'
+    }
+    await quoteIgnoringResult(
+      makeLifiPlugin(makePluginOptions(fetch, initOptions)),
+      request
+    )
+    return firstOriginFor(uris, 'v1/exchangeInfo/')
+  }
+
+  it('asks the example info server', async function () {
+    assert.equal(await infoOrigin(exampleServerOptions), EXAMPLE_INFO)
+  })
+
+  it('asks a production info server without the option', async function () {
+    assert.include(DEFAULT_INFO_SERVERS, await infoOrigin({}))
   })
 })

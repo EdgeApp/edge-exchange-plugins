@@ -9,7 +9,15 @@ import {
 import { describe, it } from 'mocha'
 
 import { fetchSwapQuote } from '../src/swap/defi/xrpDex'
+import { DEFAULT_INFO_SERVERS } from '../src/util/edgeServers'
 import { PluginEnvironment } from '../src/util/makeSwapPlugin'
+import {
+  EXAMPLE_INFO,
+  exampleServerOptions,
+  firstOriginFor,
+  makePluginOptions,
+  makeRecordingFetch
+} from './fakeEdgeServers'
 
 const XRP_TOKEN_ID = 'rhub8VRN55s94qWKDv6jmDy1pUykJzF3wq-USD'
 
@@ -147,5 +155,75 @@ describe('xrpDex fetchSwapQuote eligibility', function () {
       'InsufficientFundsError'
     )
     assert.equal(maxSpendableCalls(), 1)
+  })
+})
+
+describe('xrpDex reads its info servers from init options', function () {
+  /**
+   * An XRP wallet with funds whose second address lookup fails, so the quote
+   * stops after the info request and before it dials the XRP ledger.
+   */
+  const makeFundedXrpWallet = (): EdgeCurrencyWallet => {
+    let lookups = 0
+    const currencyInfo = {
+      pluginId: 'ripple',
+      currencyCode: 'XRP',
+      denominations: [{ name: 'XRP', multiplier: '1000000' }]
+    }
+    return ({
+      id: 'ripple-wallet',
+      balanceMap: new Map<EdgeTokenId, string>([[null, '100000000']]),
+      currencyInfo,
+      currencyConfig: {
+        currencyInfo,
+        allTokens: {
+          [XRP_TOKEN_ID]: {
+            currencyCode: 'USD',
+            denominations: [{ name: 'USD', multiplier: '1000000' }],
+            networkLocation: {
+              currency: 'USD',
+              issuer: 'rhub8VRN55s94qWKDv6jmDy1pUykJzF3wq'
+            }
+          }
+        }
+      },
+      async getMaxSpendable() {
+        return '100000000'
+      },
+      async getAddresses() {
+        if (++lookups > 1) throw new Error('Stop before the ledger')
+        return [
+          {
+            addressType: 'publicAddress',
+            publicAddress: 'rPEPPER7kfTD9w2To4CQk6UCfuHM9c6GDY'
+          }
+        ]
+      }
+    } as unknown) as EdgeCurrencyWallet
+  }
+
+  const infoOrigin = async (
+    initOptions: object
+  ): Promise<string | undefined> => {
+    const { fetch, uris } = makeRecordingFetch()
+    const wallet = makeFundedXrpWallet()
+    await fetchSwapQuote(
+      ({
+        ...makePluginOptions(fetch, initOptions),
+        swapInfo
+      } as unknown) as PluginEnvironment,
+      makeRequest(wallet, wallet, { toTokenId: XRP_TOKEN_ID }),
+      undefined,
+      {}
+    ).catch(() => undefined)
+    return firstOriginFor(uris, 'v1/exchangeInfo/')
+  }
+
+  it('asks the example info server', async function () {
+    assert.equal(await infoOrigin(exampleServerOptions), EXAMPLE_INFO)
+  })
+
+  it('asks a production info server without the option', async function () {
+    assert.include(DEFAULT_INFO_SERVERS, await infoOrigin({}))
   })
 })

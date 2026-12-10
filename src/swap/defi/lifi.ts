@@ -25,6 +25,7 @@ import { base64 } from 'rfc4648'
 
 import { lifi as lifiMapping } from '../../mappings/lifi'
 import { div18 } from '../../util/biggystringplus'
+import { edgeServersOf } from '../../util/edgeServers'
 import {
   checkInvalidTokenIds,
   getMaxSwappable,
@@ -324,6 +325,7 @@ let exchangeInfoLastUpdate: number = 0
 export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
   const { io, log } = opts
   const { affiliateFeeBasis } = asInitOptions(opts.initOptions)
+  const { infoServers } = edgeServersOf(opts.initOptions)
   const affiliateFee = div18(affiliateFeeBasis, '10000')
 
   const headers = {
@@ -392,7 +394,13 @@ export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     ) {
       try {
         const exchangeInfoResponse = await promiseWithTimeout(
-          fetchInfo(fetchCors, `v1/exchangeInfo/${appId}`)
+          fetchInfo(
+            fetchCors,
+            `v1/exchangeInfo/${appId}`,
+            undefined,
+            undefined,
+            infoServers
+          )
         )
 
         if (exchangeInfoResponse.ok === true) {

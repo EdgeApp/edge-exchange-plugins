@@ -9,6 +9,7 @@ import {
   SwapCurrencyError
 } from 'edge-core-js/types'
 
+import { edgeServersOf } from '../../util/edgeServers'
 import { PluginEnvironment } from '../../util/makeSwapPlugin'
 import { makeSwapPluginQuote, SwapOrder } from '../../util/swapHelpers'
 import {
@@ -68,6 +69,7 @@ const fetchSwapQuoteInner = async (
   const { io, log, swapInfo } = env
   const { fetchCors = io.fetch } = io
   const { appId } = asInitOptions(env.initOptions)
+  const { infoServers } = edgeServersOf(env.initOptions)
 
   const {
     fromTokenId,
@@ -111,7 +113,13 @@ const fetchSwapQuoteInner = async (
   ) {
     try {
       const exchangeInfoResponse = await promiseWithTimeout(
-        fetchInfo(fetchCors, `v1/exchangeInfo/${appId}`)
+        fetchInfo(
+          fetchCors,
+          `v1/exchangeInfo/${appId}`,
+          undefined,
+          undefined,
+          infoServers
+        )
       )
 
       if (exchangeInfoResponse.ok === true) {

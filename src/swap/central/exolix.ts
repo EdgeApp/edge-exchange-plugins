@@ -24,6 +24,7 @@ import {
 
 import { exolix as exolixMapping } from '../../mappings/exolix'
 import { div18 } from '../../util/biggystringplus'
+import { edgeServersOf } from '../../util/edgeServers'
 import {
   checkInvalidTokenIds,
   checkWhitelistedMainnetCodes,
@@ -128,6 +129,7 @@ export function makeExolixPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
   const { io, log } = opts
   const { fetchCors = io.fetch } = io
   const { apiKey } = asInitOptions(opts.initOptions)
+  const { ratesServers } = edgeServersOf(opts.initOptions)
 
   const getFixedQuote = async (
     request: EdgeSwapRequestPlugin,
@@ -405,7 +407,13 @@ export function makeExolixPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       }
       let rates: RatesRespose
       try {
-        const response = await fetchRates(fetch, 'v2/exchangeRates', options)
+        const response = await fetchRates(
+          fetch,
+          'v2/exchangeRates',
+          options,
+          undefined,
+          ratesServers
+        )
         if (!response.ok) {
           const text = await response.text()
           throw new Error(`Error fetching rates: ${text}`)

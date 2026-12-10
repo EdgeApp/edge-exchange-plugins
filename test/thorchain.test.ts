@@ -1,7 +1,18 @@
 import { assert } from 'chai'
 import { describe, it } from 'mocha'
 
+import { makeThorchainPlugin } from '../src/swap/defi/thorchain/thorchain'
 import { getVolatilitySpread } from '../src/swap/defi/thorchain/thorchainCommon'
+import { DEFAULT_INFO_SERVERS } from '../src/util/edgeServers'
+import {
+  EXAMPLE_INFO,
+  exampleServerOptions,
+  firstOriginFor,
+  makeBtcToEthRequest,
+  makePluginOptions,
+  makeRecordingFetch,
+  quoteIgnoringResult
+} from './fakeEdgeServers'
 
 describe(`getVolatilitySpread`, function () {
   it('bitcoin source', function () {
@@ -171,5 +182,26 @@ describe(`getVolatilitySpread`, function () {
       ]
     })
     assert.equal(result, '2')
+  })
+})
+
+describe('thorchain reads its info servers from init options', function () {
+  const infoOrigin = async (
+    initOptions: object
+  ): Promise<string | undefined> => {
+    const { fetch, uris } = makeRecordingFetch()
+    await quoteIgnoringResult(
+      makeThorchainPlugin(makePluginOptions(fetch, initOptions)),
+      makeBtcToEthRequest()
+    )
+    return firstOriginFor(uris, 'v1/exchangeInfo/')
+  }
+
+  it('asks the example info server', async function () {
+    assert.equal(await infoOrigin(exampleServerOptions), EXAMPLE_INFO)
+  })
+
+  it('asks a production info server without the option', async function () {
+    assert.include(DEFAULT_INFO_SERVERS, await infoOrigin({}))
   })
 })

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- added: infoServers, ratesServers and ratesServersV3 init options, defaulting to Edge's production servers, for the plugins that read them
+
 ## 2.64.0 (2026-11-19)
 
 - changed: (SideShift) The affiliateId init option is required, and the plugin fails to load without it
