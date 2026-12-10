@@ -5,6 +5,7 @@ import {
 } from 'edge-core-js/types'
 
 import { mayaprotocol as mayaprotocolMapping } from '../../../mappings/mayaprotocol'
+import { makeInfoCache } from '../../../util/edgeServers'
 import { mapToStringMap } from '../../../util/swapHelpers'
 import { ExchangeInfo, makeThorchainBasedPlugin } from './thorchainCommon'
 
@@ -19,10 +20,7 @@ const orderUri = 'https://www.mayascan.org/tx/{{TXID}}'
 const MIDGARD_SERVERS_DEFAULT = ['https://midgard.mayachain.info']
 const THORNODE_SERVERS_DEFAULT = ['https://mayanode.mayachain.info/mayachain']
 
-const infoServer: {
-  exchangeInfo: ExchangeInfo | undefined
-  exchangeInfoLastUpdate: number
-} = { exchangeInfo: undefined, exchangeInfoLastUpdate: 0 }
+const exchangeInfoCache = makeInfoCache<ExchangeInfo>()
 
 // Network names that don't match parent network currency code
 export const MAINNET_CODE_TRANSCRIPTION: {
@@ -36,7 +34,7 @@ export const makeMayaProtocolPlugin = (
     MAINNET_CODE_TRANSCRIPTION,
     MIDGARD_SERVERS_DEFAULT,
     THORNODE_SERVERS_DEFAULT,
-    infoServer,
+    exchangeInfoCache,
     orderUri,
     swapInfo
   })
