@@ -9,8 +9,8 @@ export const BTC_ADDRESS = 'bc1qtestrefundaddress0000000000000000000000'
 export const ETH_ADDRESS = '0x9A5c4A9F9E6f3fC7f8E1B8B0C9d5e6A7B8C9d0E1'
 
 /**
- * A wallet with one denomination and one address, enough for a central swap
- * plugin to quote. `makeSpend` returns the spend's actions as the transaction.
+ * A wallet with one denomination and one address, enough for a swap plugin
+ * to quote. `makeSpend` returns the spend's actions as the transaction.
  */
 export const makeFakeWallet = (
   pluginId: string,

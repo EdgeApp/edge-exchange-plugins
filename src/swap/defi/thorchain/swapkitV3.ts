@@ -21,6 +21,7 @@ import {
 } from 'edge-core-js/types'
 
 import { swapkit as swapkitMapping } from '../../../mappings/swapkit'
+import { edgeServersOf, makeInfoCache } from '../../../util/edgeServers'
 import {
   checkInvalidTokenIds,
   getMaxSwappable,
@@ -175,14 +176,14 @@ const SWAPKIT_DEFAULT_SERVERS = ['https://api.swapkit.dev']
 
 type ExchangeInfo = ReturnType<typeof asExchangeInfo>
 
-let exchangeInfo: ExchangeInfo | undefined
-let exchangeInfoLastUpdate: number = 0
+const exchangeInfoCache = makeInfoCache<ExchangeInfo>()
 
 export function makeSwapKitV3Plugin(
   opts: EdgeCorePluginOptions
 ): EdgeSwapPlugin {
   const { io, log } = opts
   const { fetchCors = io.fetch } = io
+  const { infoServers } = edgeServersOf(opts.initOptions, log)
   const initOptions = asInitOptions(opts.initOptions)
   const { appId, thorswapApiKey } = initOptions
 
@@ -240,20 +241,22 @@ export function makeSwapKitV3Plugin(
       throw new SwapCurrencyError(swapInfo, request)
     }
 
+    const cachedInfo = exchangeInfoCache(infoServers, appId)
+
     const now = Date.now()
     if (
-      now - exchangeInfoLastUpdate > EXCHANGE_INFO_UPDATE_FREQ_MS ||
-      exchangeInfo == null
+      now - cachedInfo.lastUpdate > EXCHANGE_INFO_UPDATE_FREQ_MS ||
+      cachedInfo.info == null
     ) {
       try {
         const exchangeInfoResponse = await promiseWithTimeout(
-          fetchInfo(fetchCors, `v1/exchangeInfo/${appId}`)
+          fetchInfo(fetchCors, infoServers, `v1/exchangeInfo/${appId}`)
         )
 
         if (exchangeInfoResponse.ok === true) {
           const responseText = await exchangeInfoResponse.text()
-          exchangeInfo = asJSON(asExchangeInfo)(responseText)
-          exchangeInfoLastUpdate = now
+          cachedInfo.info = asJSON(asExchangeInfo)(responseText)
+          cachedInfo.lastUpdate = now
         } else {
           // Error is ok. We just use defaults
           log.warn('Error getting info server exchangeInfo. Using defaults...')
@@ -268,10 +271,10 @@ export function makeSwapKitV3Plugin(
     }
 
     const daVolatilitySpread =
-      exchangeInfo?.swap.plugins.swapkit?.daVolatilitySpread ??
+      cachedInfo.info?.swap.plugins.swapkit?.daVolatilitySpread ??
       DA_VOLATILITY_SPREAD_DEFAULT
     const affiliateFeeBasis =
-      exchangeInfo?.swap.plugins.swapkit?.affiliateFeeBasis ??
+      cachedInfo.info?.swap.plugins.swapkit?.affiliateFeeBasis ??
       initOptions.affiliateFeeBasis
 
     // Reverse quotes not supported
