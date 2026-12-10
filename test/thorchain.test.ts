@@ -1,7 +1,17 @@
 import { assert } from 'chai'
 import { describe, it } from 'mocha'
 
+import { makeThorchainPlugin } from '../src/swap/defi/thorchain/thorchain'
 import { getVolatilitySpread } from '../src/swap/defi/thorchain/thorchainCommon'
+import { DEFAULT_INFO_SERVERS } from '../src/util/edgeServers'
+import {
+  assertInfoCachedPerList,
+  EXAMPLE_INFO,
+  exampleServerOptions,
+  quoteOriginOf,
+  runQuote
+} from './fakeEdgeServers'
+import { makeBtcToEthRequest } from './fakeSwapWallets'
 
 describe(`getVolatilitySpread`, function () {
   it('bitcoin source', function () {
@@ -171,5 +181,33 @@ describe(`getVolatilitySpread`, function () {
       ]
     })
     assert.equal(result, '2')
+  })
+})
+
+describe('thorchain reads its info servers from init options', function () {
+  it('asks the example info server', async function () {
+    assert.equal(
+      await quoteOriginOf(
+        makeThorchainPlugin,
+        exampleServerOptions,
+        'v1/exchangeInfo/'
+      ),
+      EXAMPLE_INFO
+    )
+  })
+
+  it('asks a production info server without the option', async function () {
+    assert.include(
+      DEFAULT_INFO_SERVERS,
+      await quoteOriginOf(makeThorchainPlugin, {}, 'v1/exchangeInfo/')
+    )
+  })
+
+  it('keeps one exchange info per info server list', async function () {
+    await assertInfoCachedPerList(
+      async opts =>
+        await runQuote(makeThorchainPlugin(opts), makeBtcToEthRequest('from')),
+      'thorchain-cache-test'
+    )
   })
 })

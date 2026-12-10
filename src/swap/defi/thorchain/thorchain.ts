@@ -5,6 +5,7 @@ import {
 } from 'edge-core-js/types'
 
 import { thorchain as thorchainMapping } from '../../../mappings/thorchain'
+import { makeInfoCache } from '../../../util/edgeServers'
 import { mapToStringMap } from '../../../util/swapHelpers'
 import {
   asInitOptions,
@@ -25,10 +26,7 @@ export const THORNODE_SERVERS_DEFAULT = [
   'https://gateway.liquify.com/chain/thorchain_api/thorchain'
 ]
 
-const infoServer: {
-  exchangeInfo: ExchangeInfo | undefined
-  exchangeInfoLastUpdate: number
-} = { exchangeInfo: undefined, exchangeInfoLastUpdate: 0 }
+const exchangeInfoCache = makeInfoCache<ExchangeInfo>()
 
 // Network names that don't match parent network currency code
 const MAINNET_CODE_TRANSCRIPTION: {
@@ -49,7 +47,7 @@ export const makeThorchainPlugin = (
     MAINNET_CODE_TRANSCRIPTION,
     MIDGARD_SERVERS_DEFAULT,
     THORNODE_SERVERS_DEFAULT,
-    infoServer,
+    exchangeInfoCache,
     orderUri,
     swapInfo,
     thornodesFetchOptions
