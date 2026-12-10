@@ -29,6 +29,7 @@ import {
 } from 'edge-core-js/types'
 
 import { div18 } from '../../../util/biggystringplus'
+import { edgeServersOf, InfoCache } from '../../../util/edgeServers'
 import {
   checkInvalidTokenIds,
   getMaxSwappable,
@@ -386,10 +387,12 @@ interface ThorchainOpts {
   MAINNET_CODE_TRANSCRIPTION: { [cc: string]: string }
   MIDGARD_SERVERS_DEFAULT: string[]
   THORNODE_SERVERS_DEFAULT: string[]
-  infoServer: {
-    exchangeInfo: ExchangeInfo | undefined
-    exchangeInfoLastUpdate: number
-  }
+  /**
+   * The calling plugin's own exchange-info cache. An entry holds only that
+   * plugin's slice of the answer (`swap.plugins[pluginId]`), and its key has
+   * no plugin id, so thorchain and mayaprotocol must each pass their own.
+   */
+  exchangeInfoCache: InfoCache<ExchangeInfo>
   orderUri: string
   swapInfo: EdgeSwapInfo
   thornodesFetchOptions?: Record<string, string>
@@ -401,6 +404,7 @@ export function makeThorchainBasedPlugin(
 ): EdgeSwapPlugin {
   const { io, log } = opts
   const { fetchCors = io.fetch } = io
+  const { infoServers } = edgeServersOf(opts.initOptions, log)
   const initOptions = asInitOptions(opts.initOptions)
   const { appId, thorname } = initOptions
   let { affiliateFeeBasis = AFFILIATE_FEE_BASIS_DEFAULT } = initOptions
@@ -409,7 +413,7 @@ export function makeThorchainBasedPlugin(
     MAINNET_CODE_TRANSCRIPTION,
     MIDGARD_SERVERS_DEFAULT,
     THORNODE_SERVERS_DEFAULT,
-    infoServer,
+    exchangeInfoCache,
     orderUri,
     swapInfo,
     thornodesFetchOptions = {}
@@ -469,24 +473,26 @@ export function makeThorchainBasedPlugin(
       throw new SwapCurrencyError(swapInfo, request)
     }
 
+    const cachedInfo = exchangeInfoCache(infoServers, appId)
+
     const now = Date.now()
     if (
-      now - infoServer.exchangeInfoLastUpdate > EXCHANGE_INFO_UPDATE_FREQ_MS ||
-      infoServer.exchangeInfo == null
+      now - cachedInfo.lastUpdate > EXCHANGE_INFO_UPDATE_FREQ_MS ||
+      cachedInfo.info == null
     ) {
       try {
         const exchangeInfoResponse = await promiseWithTimeout(
-          fetchInfo(fetchCors, `v1/exchangeInfo/${appId}`)
+          fetchInfo(fetchCors, infoServers, `v1/exchangeInfo/${appId}`)
         )
 
         if (exchangeInfoResponse.ok === true) {
           const exchangeInfoMap = asExchangeInfoMap(
             await exchangeInfoResponse.json()
           )
-          infoServer.exchangeInfo = asExchangeInfo(
+          cachedInfo.info = asExchangeInfo(
             exchangeInfoMap.swap.plugins[swapInfo.pluginId]
           )
-          infoServer.exchangeInfoLastUpdate = now
+          cachedInfo.lastUpdate = now
         } else {
           // Error is ok. We just use defaults
           log('Error getting info server exchangeInfo. Using defaults...')
@@ -499,30 +505,23 @@ export function makeThorchainBasedPlugin(
       }
     }
 
-    if (infoServer.exchangeInfo != null) {
-      likeKindVolatilitySpread =
-        infoServer.exchangeInfo.likeKindVolatilitySpread
-      volatilitySpread = infoServer.exchangeInfo.volatilitySpread
+    if (cachedInfo.info != null) {
+      likeKindVolatilitySpread = cachedInfo.info.likeKindVolatilitySpread
+      volatilitySpread = cachedInfo.info.volatilitySpread
       likeKindVolatilitySpreadStreaming =
-        infoServer.exchangeInfo.likeKindVolatilitySpreadStreaming ??
+        cachedInfo.info.likeKindVolatilitySpreadStreaming ??
         likeKindVolatilitySpreadStreaming
       volatilitySpreadStreaming =
-        infoServer.exchangeInfo.volatilitySpreadStreaming ??
-        volatilitySpreadStreaming
-      midgardServers = infoServer.exchangeInfo.midgardServers
+        cachedInfo.info.volatilitySpreadStreaming ?? volatilitySpreadStreaming
+      midgardServers = cachedInfo.info.midgardServers
       thornodeServersWithPath =
-        infoServer.exchangeInfo.thornodeServersWithPath ??
-        thornodeServersWithPath
-      perAssetSpread = infoServer.exchangeInfo.perAssetSpread
+        cachedInfo.info.thornodeServersWithPath ?? thornodeServersWithPath
+      perAssetSpread = cachedInfo.info.perAssetSpread
       perAssetSpreadStreaming =
-        infoServer.exchangeInfo.perAssetSpreadStreaming ??
-        perAssetSpreadStreaming
-      affiliateFeeBasis =
-        infoServer.exchangeInfo.affiliateFeeBasis ?? affiliateFeeBasis
-      streamingInterval =
-        infoServer.exchangeInfo.streamingInterval ?? streamingInterval
-      streamingQuantity =
-        infoServer.exchangeInfo.streamingQuantity ?? streamingQuantity
+        cachedInfo.info.perAssetSpreadStreaming ?? perAssetSpreadStreaming
+      affiliateFeeBasis = cachedInfo.info.affiliateFeeBasis ?? affiliateFeeBasis
+      streamingInterval = cachedInfo.info.streamingInterval ?? streamingInterval
+      streamingQuantity = cachedInfo.info.streamingQuantity ?? streamingQuantity
     }
 
     const volatilitySpreadFinal = isEstimate
