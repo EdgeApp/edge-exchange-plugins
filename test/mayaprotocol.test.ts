@@ -8,6 +8,8 @@ import {
 } from 'edge-core-js/types'
 import { describe, it } from 'mocha'
 
+import { makeMayaProtocolPlugin } from '../src/swap/defi/thorchain/mayaprotocol'
+import { makeThorchainPlugin } from '../src/swap/defi/thorchain/thorchain'
 import {
   getBestQuote,
   getNodeLimitUnits,
@@ -15,6 +17,19 @@ import {
   isProviderNativeDeposit
 } from '../src/swap/defi/thorchain/thorchainCommon'
 import { EdgeSwapRequestPlugin } from '../src/swap/types'
+import { DEFAULT_INFO_SERVERS } from '../src/util/edgeServers'
+import {
+  assertInfoCachedPerList,
+  EXAMPLE_INFO,
+  exampleServerOptions,
+  makeBtcToEthRequest,
+  makeFakeResponse as makeJsonResponse,
+  makePluginOptions,
+  makeRecordingFetch,
+  quoteOriginOf,
+  runQuote,
+  THORCHAIN_INFO
+} from './fakeEdgeServers'
 
 const mayaSwapInfo: EdgeSwapInfo = {
   pluginId: 'mayaprotocol',
@@ -361,5 +376,83 @@ describe(`getBestQuote`, function () {
   it('returns a valid quote', async function () {
     const { result } = await quote(() => validReply)
     assert.deepInclude(result, { memo: '=:ARB.ETH:0x0' })
+  })
+})
+
+describe('mayaprotocol reads its info servers from init options', function () {
+  it('asks the example info server', async function () {
+    assert.equal(
+      await quoteOriginOf(
+        makeMayaProtocolPlugin,
+        exampleServerOptions,
+        'v1/exchangeInfo/'
+      ),
+      EXAMPLE_INFO
+    )
+  })
+
+  it('asks a production info server without the option', async function () {
+    assert.include(
+      DEFAULT_INFO_SERVERS,
+      await quoteOriginOf(makeMayaProtocolPlugin, {}, 'v1/exchangeInfo/')
+    )
+  })
+
+  it('keeps one exchange info per info server list', async function () {
+    await assertInfoCachedPerList(
+      async opts =>
+        await runQuote(makeMayaProtocolPlugin(opts), makeBtcToEthRequest()),
+      'mayaprotocol-cache-test'
+    )
+  })
+
+  it("keeps its own exchange info apart from thorchain's", async function () {
+    // Both plugins look up the same list and app id, and each entry holds
+    // only its plugin's slice, so each plugin needs its own cache:
+    const appId = 'thorchain-maya-cache-test'
+    const { fetch, uris } = makeRecordingFetch(uri =>
+      uri.endsWith(`/v1/exchangeInfo/${appId}`)
+        ? makeJsonResponse(200, {
+            swap: {
+              plugins: {
+                thorchain: {
+                  ...THORCHAIN_INFO,
+                  midgardServers: ['https://midgard-thor.example.test']
+                },
+                mayaprotocol: {
+                  ...THORCHAIN_INFO,
+                  midgardServers: ['https://midgard-maya.example.test']
+                }
+              }
+            }
+          })
+        : undefined
+    )
+    const options = makePluginOptions(fetch, {
+      ...exampleServerOptions,
+      appId
+    })
+
+    await runQuote(makeThorchainPlugin(options), makeBtcToEthRequest())
+    const mayaStart = uris.length
+    const ended = await runQuote(
+      makeMayaProtocolPlugin(options),
+      makeBtcToEthRequest()
+    )
+    const mayaUris = uris.slice(mayaStart)
+
+    assert.deepEqual(
+      mayaUris.filter(uri => uri.includes('/v1/exchangeInfo/')),
+      [`${EXAMPLE_INFO}/v1/exchangeInfo/${appId}`],
+      ended
+    )
+    assert.isFalse(
+      mayaUris.some(uri => uri.includes('midgard-thor')),
+      ended
+    )
+    assert.isTrue(
+      mayaUris.some(uri => uri.includes('midgard-maya')),
+      ended
+    )
   })
 })
