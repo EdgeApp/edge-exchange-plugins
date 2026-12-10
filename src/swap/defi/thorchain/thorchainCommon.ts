@@ -29,6 +29,7 @@ import {
 } from 'edge-core-js/types'
 
 import { div18 } from '../../../util/biggystringplus'
+import { edgeServersOf } from '../../../util/edgeServers'
 import {
   checkInvalidTokenIds,
   getMaxSwappable,
@@ -401,6 +402,7 @@ export function makeThorchainBasedPlugin(
 ): EdgeSwapPlugin {
   const { io, log } = opts
   const { fetchCors = io.fetch } = io
+  const { infoServers } = edgeServersOf(opts.initOptions)
   const initOptions = asInitOptions(opts.initOptions)
   const { appId, thorname } = initOptions
   let { affiliateFeeBasis = AFFILIATE_FEE_BASIS_DEFAULT } = initOptions
@@ -476,7 +478,13 @@ export function makeThorchainBasedPlugin(
     ) {
       try {
         const exchangeInfoResponse = await promiseWithTimeout(
-          fetchInfo(fetchCors, `v1/exchangeInfo/${appId}`)
+          fetchInfo(
+            fetchCors,
+            `v1/exchangeInfo/${appId}`,
+            undefined,
+            undefined,
+            infoServers
+          )
         )
 
         if (exchangeInfoResponse.ok === true) {

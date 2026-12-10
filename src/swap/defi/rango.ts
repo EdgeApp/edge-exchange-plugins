@@ -28,6 +28,7 @@ import { ethers } from 'ethers'
 import { base64 } from 'rfc4648'
 
 import { rango as rangoMapping } from '../../mappings/rango'
+import { edgeServersOf } from '../../util/edgeServers'
 import {
   getMaxSwappable,
   makeSwapPluginQuote,
@@ -452,6 +453,7 @@ let exchangeInfoLastUpdate = 0
 export function makeRangoPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
   const { io, log } = opts
   const { fetchCors = io.fetch } = io
+  const { infoServers, ratesServersV3 } = edgeServersOf(opts.initOptions)
   const { appId, rangoApiKey, referrerAddress, referrerFee } = asInitOptions(
     opts.initOptions
   )
@@ -530,7 +532,13 @@ export function makeRangoPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     ) {
       try {
         const exchangeInfoResponse = await promiseWithTimeout(
-          fetchInfo(fetchCors, `v1/exchangeInfo/${appId}`)
+          fetchInfo(
+            fetchCors,
+            `v1/exchangeInfo/${appId}`,
+            undefined,
+            undefined,
+            infoServers
+          )
         )
 
         if (exchangeInfoResponse.ok === true) {
@@ -705,11 +713,17 @@ export function makeRangoPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
                   ],
                   fiat: []
                 }
-                const v3Response = await fetchRatesV3(fetchCors, 'v3/rates', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify(v3Body)
-                })
+                const v3Response = await fetchRatesV3(
+                  fetchCors,
+                  'v3/rates',
+                  {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(v3Body)
+                  },
+                  undefined,
+                  ratesServersV3
+                )
                 if (v3Response.ok) {
                   const v3Json = await v3Response.json()
                   const v3 = asV3RatesParams(v3Json)

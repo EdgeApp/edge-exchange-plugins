@@ -8,6 +8,7 @@ import {
 } from 'edge-core-js/types'
 import { describe, it } from 'mocha'
 
+import { makeMayaProtocolPlugin } from '../src/swap/defi/thorchain/mayaprotocol'
 import {
   getBestQuote,
   getNodeLimitUnits,
@@ -15,6 +16,16 @@ import {
   isProviderNativeDeposit
 } from '../src/swap/defi/thorchain/thorchainCommon'
 import { EdgeSwapRequestPlugin } from '../src/swap/types'
+import { DEFAULT_INFO_SERVERS } from '../src/util/edgeServers'
+import {
+  EXAMPLE_INFO,
+  exampleServerOptions,
+  firstOriginFor,
+  makeBtcToEthRequest,
+  makePluginOptions,
+  makeRecordingFetch,
+  quoteIgnoringResult
+} from './fakeEdgeServers'
 
 const mayaSwapInfo: EdgeSwapInfo = {
   pluginId: 'mayaprotocol',
@@ -361,5 +372,26 @@ describe(`getBestQuote`, function () {
   it('returns a valid quote', async function () {
     const { result } = await quote(() => validReply)
     assert.deepInclude(result, { memo: '=:ARB.ETH:0x0' })
+  })
+})
+
+describe('mayaprotocol reads its info servers from init options', function () {
+  const infoOrigin = async (
+    initOptions: object
+  ): Promise<string | undefined> => {
+    const { fetch, uris } = makeRecordingFetch()
+    await quoteIgnoringResult(
+      makeMayaProtocolPlugin(makePluginOptions(fetch, initOptions)),
+      makeBtcToEthRequest()
+    )
+    return firstOriginFor(uris, 'v1/exchangeInfo/')
+  }
+
+  it('asks the example info server', async function () {
+    assert.equal(await infoOrigin(exampleServerOptions), EXAMPLE_INFO)
+  })
+
+  it('asks a production info server without the option', async function () {
+    assert.include(DEFAULT_INFO_SERVERS, await infoOrigin({}))
   })
 })

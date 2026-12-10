@@ -10,10 +10,12 @@ import {
 } from 'edge-core-js/types'
 
 import { EdgeSwapRequestPlugin } from '../swap/types'
+import {
+  DEFAULT_INFO_SERVERS,
+  DEFAULT_RATES_SERVERS,
+  DEFAULT_RATES_SERVERS_V3
+} from './edgeServers'
 import { getCodes } from './swapHelpers'
-const INFO_SERVERS = ['https://info1.edge.app', 'https://info2.edge.app']
-const RATES_SERVERS = ['https://rates1.edge.app', 'https://rates2.edge.app']
-const RATES_SERVERS_V3 = ['https://rates3.edge.app', 'https://rates4.edge.app']
 
 export interface QueryParams {
   [key: string]: string | number | boolean | null
@@ -133,7 +135,7 @@ async function multiFetch(
   if (servers == null) return
   return await fetchWaterfall(
     fetch,
-    shuffleArray(servers),
+    shuffleArray([...servers]),
     path,
     options,
     timeout
@@ -144,26 +146,29 @@ export const fetchInfo = async (
   fetch: EdgeFetchFunction,
   path: string,
   options?: Object,
-  timeout?: number
+  timeout?: number,
+  servers: string[] = DEFAULT_INFO_SERVERS
 ): Promise<any> => {
-  return await multiFetch(fetch, INFO_SERVERS, path, options, timeout)
+  return await multiFetch(fetch, servers, path, options, timeout)
 }
 export const fetchRates = async (
   fetch: EdgeFetchFunction,
   path: string,
   options?: Object,
-  timeout?: number
+  timeout?: number,
+  servers: string[] = DEFAULT_RATES_SERVERS
 ): Promise<EdgeFetchResponse> => {
-  return await multiFetch(fetch, RATES_SERVERS, path, options, timeout)
+  return await multiFetch(fetch, servers, path, options, timeout)
 }
 
 export const fetchRatesV3 = async (
   fetch: EdgeFetchFunction,
   path: string,
   options?: Object,
-  timeout?: number
+  timeout?: number,
+  servers: string[] = DEFAULT_RATES_SERVERS_V3
 ): Promise<EdgeFetchResponse> => {
-  return await multiFetch(fetch, RATES_SERVERS_V3, path, options, timeout)
+  return await multiFetch(fetch, servers, path, options, timeout)
 }
 
 export const prettyLogObject = (val: any): void =>

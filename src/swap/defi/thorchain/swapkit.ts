@@ -22,6 +22,7 @@ import {
 } from 'edge-core-js/types'
 
 import { swapkit as swapkitMapping } from '../../../mappings/swapkit'
+import { edgeServersOf } from '../../../util/edgeServers'
 import {
   checkInvalidTokenIds,
   getMaxSwappable,
@@ -163,6 +164,7 @@ let exchangeInfoLastUpdate: number = 0
 export function makeSwapKitPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
   const { io, log } = opts
   const { fetchCors = io.fetch } = io
+  const { infoServers } = edgeServersOf(opts.initOptions)
   const { appId, thorname, thorswapApiKey, thorswapXApiKey } = asInitOptions(
     opts.initOptions
   )
@@ -222,7 +224,13 @@ export function makeSwapKitPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     ) {
       try {
         const exchangeInfoResponse = await promiseWithTimeout(
-          fetchInfo(fetchCors, `v1/exchangeInfo/${appId}`)
+          fetchInfo(
+            fetchCors,
+            `v1/exchangeInfo/${appId}`,
+            undefined,
+            undefined,
+            infoServers
+          )
         )
 
         if (exchangeInfoResponse.ok === true) {
