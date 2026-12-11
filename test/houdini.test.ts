@@ -530,6 +530,27 @@ interface ScriptedQuote {
  */
 const TRANSPORT_FAILURE = 0
 
+/**
+ * Houdini's reply when it could not price the route an order was created on,
+ * captured live from `POST /v2/exchanges`. The next route created fine.
+ */
+const PRICE_QUOTES_NOT_RETRIEVED: unknown = JSON.parse(
+  fs.readFileSync(
+    path.join(
+      __dirname,
+      'houdiniReplies',
+      'exchanges-503-price-quotes-not-retrieved.json'
+    ),
+    'utf8'
+  )
+).body
+
+/** A scripted reply with an explicit status and body. */
+interface ScriptedReply {
+  status: number
+  body: unknown
+}
+
 /** The router a scripted dex order asks the source wallet to call. */
 const DEX_ROUTER = '0x3333333333333333333333333333333333333333'
 
@@ -566,10 +587,11 @@ interface Script {
   orderError?: unknown
   /**
    * HTTP statuses handed to successive `exchanges` calls, same repeat-last rule
-   * as `quoteStatuses`. A 429 answers with the rate-limit envelope and a 409
-   * with the `STATIC_DEPOSIT_IN_USE` one.
+   * as `quoteStatuses`. A 429 answers with the rate-limit envelope, a 409 with
+   * the `STATIC_DEPOSIT_IN_USE` one and a 503 with the live
+   * `PRICE_QUOTES_NOT_RETRIEVED` one. An entry can also give the reply whole.
    */
-  orderStatuses?: number[]
+  orderStatuses?: Array<number | ScriptedReply>
   /**
    * HTTP statuses handed to successive `tokens` calls, same repeat-last rule as
    * `quoteStatuses`. A non-200 is the provider failing to answer, which must
@@ -759,7 +781,11 @@ const makeScriptedPlugin = (script: Script): ScriptedRun => {
       run.orderBodies.push(opts.body ?? '')
       const orderStatus =
         orderStatuses[Math.min(orderCall++, orderStatuses.length - 1)]
+      if (typeof orderStatus === 'object') {
+        return reply(orderStatus.status, orderStatus.body)
+      }
       if (orderStatus === TRANSPORT_FAILURE) throw transportFailure(url)
+      if (orderStatus === 503) return reply(503, PRICE_QUOTES_NOT_RETRIEVED)
       if (orderStatus === 429) {
         return reply(429, {
           type: 'RATE_LIMIT_EXCEEDED',
@@ -1775,11 +1801,8 @@ describe('houdini offline behaviors', function () {
 
   it('falls through to the next route when a deposit address is in use', async function () {
     // A fixed-rate route's static deposit address can be held by another live
-    // order (409 STATIC_DEPOSIT_IN_USE). That is the one order failure worth
-    // retrying on a different route, and it is recognized by the envelope's
-    // machine-readable `code`, not by searching the raw body: a code that also
-    // appeared inside a human-readable message would match a substring test on
-    // a response that meant something else.
+    // order (409 STATIC_DEPOSIT_IN_USE), which says nothing about the next
+    // route.
     const run = makeScriptedPlugin({
       nativeAddress: '',
       quotes: [privateQuote, { ...privateQuote, quoteId: 'q-private-2' }],
@@ -1790,6 +1813,282 @@ describe('houdini offline behaviors', function () {
     expect(run.orderBodies.length).equals(2)
     expect(JSON.parse(run.orderBodies[0]).quoteId).equals('q-private')
     expect(JSON.parse(run.orderBodies[1]).quoteId).equals('q-private-2')
+  })
+
+  describe('when creating an order fails', function () {
+    const secondQuote: ScriptedQuote = {
+      ...privateQuote,
+      quoteId: 'q-private-2'
+    }
+    const thirdQuote: ScriptedQuote = {
+      ...privateQuote,
+      quoteId: 'q-private-3'
+    }
+    const threeRoutes = [privateQuote, secondQuote, thirdQuote]
+    const unpriced =
+      'Houdini: Could not retrieve price quotes. Try to use a different amount or a different pair. If using Private mode, try Semi-Private'
+
+    const quoteError = async (run: ScriptedRun): Promise<string> =>
+      await quoteSonicToStellar(run).then(
+        () => 'no error',
+        (error: unknown) => String(error)
+      )
+    const createdQuoteIds = (run: ScriptedRun): string[] =>
+      run.orderBodies.map(body => JSON.parse(body).quoteId)
+
+    it('takes the next route when Houdini cannot price one', async function () {
+      // Replays the live failure: candidate 1 answered 503 and candidate 2
+      // created fine a moment later.
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: threeRoutes,
+        orderStatuses: [503, 200]
+      })
+      await quoteSonicToStellar(run)
+      expect(createdQuoteIds(run)).deep.equals(['q-private', 'q-private-2'])
+    })
+
+    it('takes the next route when a create never got an answer', async function () {
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: threeRoutes,
+        orderStatuses: [TRANSPORT_FAILURE, 200]
+      })
+      await quoteSonicToStellar(run)
+      expect(createdQuoteIds(run)).deep.equals(['q-private', 'q-private-2'])
+    })
+
+    it('reports Houdini reason once every route failed', async function () {
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: threeRoutes,
+        orderStatuses: [503]
+      })
+      const error = await quoteError(run)
+      expect(error).equals(`Error: ${unpriced}`)
+      expect(error).does.not.contain('http')
+      expect(run.orderBodies.length).equals(3)
+    })
+
+    it('takes the next route after a rejection about the route', async function () {
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: threeRoutes,
+        orderStatuses: [
+          {
+            status: 400,
+            body: { code: 'BAD_REQUEST', message: 'Route is unavailable' }
+          },
+          200
+        ]
+      })
+      await quoteSonicToStellar(run)
+      expect(createdQuoteIds(run)).deep.equals(['q-private', 'q-private-2'])
+    })
+
+    it('reports a route rejection every route repeated', async function () {
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: threeRoutes,
+        orderStatuses: [
+          {
+            status: 400,
+            body: { code: 'BAD_REQUEST', message: 'Route is unavailable' }
+          }
+        ]
+      })
+      expect(await quoteError(run)).equals(
+        'Error: Houdini: Route is unavailable'
+      )
+      expect(run.orderBodies.length).equals(3)
+    })
+
+    it('takes the next route after an expired quote', async function () {
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: threeRoutes,
+        orderStatuses: [
+          {
+            status: 400,
+            body: {
+              code: 'VALIDATION_ERROR',
+              message: 'Validation Failed',
+              fields: { quoteId: { message: 'Quote has expired' } }
+            }
+          },
+          200
+        ]
+      })
+      await quoteSonicToStellar(run)
+      expect(createdQuoteIds(run)).deep.equals(['q-private', 'q-private-2'])
+    })
+
+    it('stops on a rejected payout address', async function () {
+      // The next route would get the same address and the same answer, and
+      // each try spends one of Houdini's one-per-minute order creates.
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: threeRoutes,
+        orderStatuses: [
+          {
+            status: 400,
+            body: {
+              code: 'ADDRESS_TO_IN_DEPOSIT_LOG',
+              message: 'The payout address was used as a deposit address'
+            }
+          },
+          200
+        ]
+      })
+      expect(await quoteError(run)).equals(
+        'Error: Houdini: The payout address was used as a deposit address'
+      )
+      expect(run.orderBodies.length).equals(1)
+    })
+
+    it('stops on a validation failure that names the request', async function () {
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: threeRoutes,
+        orderStatuses: [
+          {
+            status: 400,
+            body: {
+              code: 'VALIDATION_ERROR',
+              message: 'Validation Failed',
+              fields: {
+                'body.refundAddress': { message: 'Invalid refund address' }
+              }
+            }
+          },
+          200
+        ]
+      })
+      expect(await quoteError(run)).equals(
+        'Error: Houdini: Invalid refund address'
+      )
+      expect(run.orderBodies.length).equals(1)
+    })
+
+    it('stops on rejected credentials', async function () {
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: threeRoutes,
+        orderStatuses: [
+          { status: 401, body: { message: 'Invalid API key' } },
+          200
+        ]
+      })
+      expect(await quoteError(run)).equals('Error: Houdini: Invalid API key')
+      expect(run.orderBodies.length).equals(1)
+    })
+
+    it('stops when Houdini cannot create the refund leg', async function () {
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: threeRoutes,
+        orderStatuses: [
+          {
+            status: 500,
+            body: {
+              code: 'UNABLE_TO_CREATE_REFUND_LEG',
+              message: 'Unable to create the refund leg'
+            }
+          },
+          200
+        ]
+      })
+      expect(await quoteError(run)).equals(
+        'Error: Houdini: Unable to create the refund leg'
+      )
+      expect(run.orderBodies.length).equals(1)
+    })
+
+    it('reports the earlier reason when the rate limit runs out', async function () {
+      // The next route would queue behind the same one-per-minute limit, and
+      // what Houdini said about the first route tells the user more.
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: threeRoutes,
+        orderStatuses: [503, 429],
+        retryAfter: 60
+      })
+      expect(await quoteError(run)).equals(`Error: ${unpriced}`)
+      expect(run.orderBodies.length).equals(2)
+    })
+
+    it('prefers Houdini reason over a dropped request', async function () {
+      const dropFirst = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: [privateQuote, secondQuote],
+        orderStatuses: [TRANSPORT_FAILURE, 503]
+      })
+      expect(await quoteError(dropFirst)).equals(`Error: ${unpriced}`)
+
+      const dropLast = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: [privateQuote, secondQuote],
+        orderStatuses: [503, TRANSPORT_FAILURE]
+      })
+      expect(await quoteError(dropLast)).equals(`Error: ${unpriced}`)
+    })
+
+    it('takes a dex route after a standard one fails', async function () {
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: [standardQuote, dexQuote],
+        orderStatuses: [503, 200]
+      })
+      await quoteSonicToStellar(run)
+      expect(createdQuoteIds(run)).deep.equals(['q-standard', 'q-dex'])
+      expect(capture.depositAddress).equals(DEX_ROUTER)
+    })
+
+    it('takes the next dex route after one fails', async function () {
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: [dexQuote, { ...dexQuote, quoteId: 'q-dex-2', amountOut: 160 }],
+        orderStatuses: [503, 200]
+      })
+      await quoteSonicToStellar(run)
+      expect(createdQuoteIds(run)).deep.equals(['q-dex', 'q-dex-2'])
+    })
+
+    it('stops on a rejected dex source address', async function () {
+      // Every dex route sends the same `addressFrom`, so the next one would
+      // draw the same rejection and spend another order create.
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: [dexQuote, { ...dexQuote, quoteId: 'q-dex-2', amountOut: 160 }],
+        orderStatuses: [
+          {
+            status: 400,
+            body: {
+              code: 'VALIDATION_ERROR',
+              message: 'Validation Failed',
+              fields: {
+                'body.addressFrom': { message: 'Invalid source address' }
+              }
+            }
+          },
+          200
+        ]
+      })
+      expect(await quoteError(run)).equals(
+        'Error: Houdini: Invalid source address'
+      )
+      expect(run.orderBodies.length).equals(1)
+    })
+
+    it('prefers Houdini reason over an unsignable dex route', async function () {
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: [standardQuote, dexQuote],
+        orderStatuses: [503, 200],
+        dexMetadata: { offChain: true }
+      })
+      expect(await quoteError(run)).equals(`Error: ${unpriced}`)
+    })
   })
 
   it('bounds a reverse quote deposit by the route from-side ceiling', async function () {

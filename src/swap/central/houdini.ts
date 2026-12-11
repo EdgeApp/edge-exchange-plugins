@@ -252,6 +252,8 @@ interface HoudiniFailure {
    * message would match a substring test on a body that means something else.
    */
   code: string | undefined
+  /** The keys of the envelope's `fields`, naming what a validation rejected. */
+  fieldKeys: string[]
   /** What to report: the API's own reason, or the status and raw body. */
   message: string
 }
@@ -271,6 +273,7 @@ function readHoudiniFailure(
   if (apiError == null) {
     return {
       code: undefined,
+      fieldKeys: [],
       message: `Houdini ${endpoint} returned ${status}: ${text}`
     }
   }
@@ -283,7 +286,48 @@ function readHoudiniFailure(
     .filter((message, index, messages) => messages.indexOf(message) === index)
   const reason =
     fieldMessages.length > 0 ? fieldMessages.join('; ') : apiError.message
-  return { code: apiError.code, message: `Houdini: ${reason}` }
+  return {
+    code: apiError.code,
+    fieldKeys: Object.keys(apiError.fields ?? {}),
+    message: `Houdini: ${reason}`
+  }
+}
+
+/** Order rejections about the request itself, which every route repeats. */
+const REQUEST_SCOPED_CODES = [
+  'ADDRESS_TO_IN_DEPOSIT_LOG',
+  'UNABLE_TO_CREATE_REFUND_LEG'
+]
+
+/** Validation fields that name the request rather than the quoted route. */
+const REQUEST_SCOPED_FIELDS = [
+  'addressFrom',
+  'body.addressFrom',
+  'addressTo',
+  'body.addressTo',
+  'refundAddress',
+  'body.refundAddress',
+  'destinationTag',
+  'body.destinationTag'
+]
+
+/**
+ * True when a failed order create would fail the same way on any route, so
+ * trying the next candidate only burns order creates. Rejected credentials,
+ * a rejected payout, source or refund address, and a validation failure that
+ * names only request fields qualify. Every route sends the same source
+ * address, as `addressFrom` on a dex order and `refundAddress` on the rest. A validation failure on the quote id (an
+ * expired quote) or the amount is about the route, and so is a server error.
+ */
+function failsEveryRoute(status: number, failure: HoudiniFailure): boolean {
+  if (status === 401 || status === 402 || status === 403) return true
+  if (failure.code == null) return false
+  if (REQUEST_SCOPED_CODES.includes(failure.code)) return true
+  return (
+    failure.code === 'VALIDATION_ERROR' &&
+    failure.fieldKeys.length > 0 &&
+    failure.fieldKeys.every(key => REQUEST_SCOPED_FIELDS.includes(key))
+  )
 }
 
 /**
@@ -1100,12 +1144,68 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     // Create the exchange. Assets and amounts ride on the quote; only the
     // destination (and optional refund) addresses go on the order, plus the
     // destination memo (e.g. an XRP destination tag) when one was provided.
-    // A fixed-rate route's static deposit address can be held by another live
-    // order (HTTP 409 STATIC_DEPOSIT_IN_USE); fall through to the next-best
-    // in-range route when that happens.
+    // Creating an order fails per route: a fixed-rate route's static deposit
+    // address can be held by another live order (409 STATIC_DEPOSIT_IN_USE),
+    // and Houdini intermittently cannot price one route (503
+    // PRICE_QUOTES_NOT_RETRIEVED) while the next creates fine. A failed create
+    // therefore falls through to the next-best in-range route, except a
+    // rejection every route would repeat (`failsEveryRoute`), which reports at
+    // once, and a spent rate limit, which every route shares.
     const destinationTag = toMemos.length > 0 ? toMemos[0].value : undefined
     let order: ReturnType<typeof asHoudiniOrder> | undefined
-    let lastError = ''
+    // What to report when no candidate yields an order. A reason Houdini
+    // stated outranks one this plugin wrote (a dropped request, an unsignable
+    // dex route), whichever candidate failed last:
+    let lastError: { message: string; fromHoudini: boolean } | undefined
+    const noteFailure = (message: string, fromHoudini: boolean): void => {
+      if (fromHoudini || lastError == null || !lastError.fromHoudini) {
+        lastError = { message, fromHoudini }
+      }
+    }
+    /**
+     * Sends an order create, or reports why the loop should stop: a spent rate
+     * limit throws the reason an earlier candidate failed for, if one did,
+     * since that says more than the rate limit. A dropped request yields
+     * `undefined` so the next candidate gets its turn.
+     */
+    const postOrder = async (
+      body: object,
+      candidate: HoudiniQuote
+    ): Promise<EdgeFetchResponse | undefined> => {
+      try {
+        return await fetchHoudini(
+          'exchanges',
+          { method: 'POST', body: JSON.stringify(body) },
+          quoteValidUntilMs(candidate)
+        )
+      } catch (error: unknown) {
+        if (error instanceof HoudiniUnreachableError) {
+          noteFailure(error.message, false)
+          return undefined
+        }
+        if (error instanceof HoudiniRateLimitError && lastError != null) {
+          throw new Error(lastError.message)
+        }
+        throw error
+      }
+    }
+    /**
+     * Reads a failed order create, throwing when no other route would fare
+     * better and noting the reason otherwise.
+     */
+    const readOrderFailure = async (
+      response: EdgeFetchResponse
+    ): Promise<void> => {
+      const failure = readHoudiniFailure(
+        'exchange',
+        response.status,
+        await response.text()
+      )
+      if (failsEveryRoute(response.status, failure)) {
+        throw new Error(failure.message)
+      }
+      noteFailure(failure.message, true)
+    }
     // The route the order was created on, for the trust boundary below: on a
     // reverse quote its published from-side ceiling is the only local bound
     // the deposit amount has.
@@ -1148,37 +1248,27 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         if (dexOrder != null) return makeDexSwapOrder(dexOrder, candidate)
         continue
       }
-      const orderBody = {
-        addressTo: orderAddress,
-        quoteId: candidate.quoteId,
-        refundAddress: fromAddress,
-        ...(destinationTag == null ? {} : { destinationTag })
-      }
-      const orderResponse = await fetchHoudini(
-        'exchanges',
-        { method: 'POST', body: JSON.stringify(orderBody) },
-        quoteValidUntilMs(candidate)
+      const orderResponse = await postOrder(
+        {
+          addressTo: orderAddress,
+          quoteId: candidate.quoteId,
+          refundAddress: fromAddress,
+          ...(destinationTag == null ? {} : { destinationTag })
+        },
+        candidate
       )
+      if (orderResponse == null) continue
       if (orderResponse.ok) {
         order = cleanResponse(asHoudiniOrder, await orderResponse.json())
         usedQuote = candidate
         break
       }
-      const failure = readHoudiniFailure(
-        'exchange',
-        orderResponse.status,
-        await orderResponse.text()
-      )
-      lastError = failure.message
-      if (
-        orderResponse.status !== 409 ||
-        failure.code !== 'STATIC_DEPOSIT_IN_USE'
-      ) {
-        throw new Error(lastError)
-      }
+      await readOrderFailure(orderResponse)
     }
     if (order == null) {
-      throw new Error(lastError)
+      throw new Error(
+        lastError?.message ?? 'Houdini: no route created an order'
+      )
     }
     return makeHoudiniOrder(order)
 
@@ -1314,34 +1404,28 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
 
     /**
      * Creates the order behind a dex route and returns it when this plugin can
-     * execute it: an on-chain call with a target, calldata and a value. A route
-     * Houdini would broadcast itself, or one missing any of those, sets
-     * `lastError` and yields nothing, so the next candidate gets its turn.
+     * execute it: an on-chain call with a target, calldata and a value. A
+     * failed create follows the same rule as any other route. A route Houdini
+     * would broadcast itself, or one missing any of those, notes why and
+     * yields nothing, so the next candidate gets its turn.
      */
     async function createDexOrder(
       candidate: HoudiniQuote
     ): Promise<ReturnType<typeof asHoudiniDexOrder> | undefined> {
-      const orderResponse = await fetchHoudini(
-        'exchanges',
+      const orderResponse = await postOrder(
         {
-          method: 'POST',
-          body: JSON.stringify({
-            addressFrom: fromAddress,
-            addressTo: orderAddress,
-            quoteId: candidate.quoteId,
-            signatures: [],
-            ...(destinationTag == null ? {} : { destinationTag })
-          })
+          addressFrom: fromAddress,
+          addressTo: orderAddress,
+          quoteId: candidate.quoteId,
+          signatures: [],
+          ...(destinationTag == null ? {} : { destinationTag })
         },
-        quoteValidUntilMs(candidate)
+        candidate
       )
+      if (orderResponse == null) return undefined
       if (!orderResponse.ok) {
-        const { message } = readHoudiniFailure(
-          'exchange',
-          orderResponse.status,
-          await orderResponse.text()
-        )
-        throw new Error(message)
+        await readOrderFailure(orderResponse)
+        return undefined
       }
       const dexOrder = cleanResponse(
         asHoudiniDexOrder,
@@ -1349,7 +1433,7 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       )
       const { offChain = false, to, data, value } = dexOrder.metadata
       if (offChain || to == null || data == null || value == null) {
-        lastError = 'Houdini: this route needs a step Edge cannot sign'
+        noteFailure('Houdini: this route needs a step Edge cannot sign', false)
         return undefined
       }
       return dexOrder
