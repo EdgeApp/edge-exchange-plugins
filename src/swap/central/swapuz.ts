@@ -1,14 +1,18 @@
 import { add, floor, gt, gte, mul, sub } from 'biggystring'
 import {
+  asArray,
+  asBoolean,
   asDate,
   asMaybe,
   asNumber,
   asObject,
+  asOptional,
   asString,
   Cleaner
 } from 'cleaners'
 import {
   EdgeCorePluginOptions,
+  EdgeLog,
   EdgeMemo,
   EdgeSpendInfo,
   EdgeSwapInfo,
@@ -23,11 +27,12 @@ import {
 import { swapuz as swapuzMapping } from '../../mappings/swapuz'
 import { div18 } from '../../util/biggystringplus'
 import {
+  ChainCodeTickerMap,
   checkInvalidTokenIds,
   checkWhitelistedMainnetCodes,
   CurrencyPluginIdSwapChainCodeMap,
   ensureInFuture,
-  getCodesWithTranscription,
+  getChainAndTokenCodes,
   getMaxSwappable,
   InvalidTokenIds,
   isLikeKind,
@@ -86,8 +91,76 @@ const MAINNET_CODE_TRANSCRIPTION: CurrencyPluginIdSwapChainCodeMap = mapToRecord
   swapuzMapping
 )
 
+/** How long a fetched coin catalog is used before it is fetched again. */
+const ASSET_CACHE_MS = 10 * 60 * 1000
+
+/**
+ * How long the last good catalog survives failed refreshes. Past this age
+ * token quotes stop, because a contract Swapuz has since migrated could
+ * still pass against a stale entry.
+ */
+const MAX_CATALOG_AGE_MS = 60 * 60 * 1000
+
+/** The Swapuz coin and network codes a quote sends on the wire. */
+interface SwapuzCodes {
+  fromCurrencyCode: string
+  toCurrencyCode: string
+  fromMainnetCode: string
+  toMainnetCode: string
+}
+
+/**
+ * Build the token map from the Swapuz coin catalog. Swapuz identifies an asset
+ * on the wire by ticker and network only, so each (ticker, network) pair is
+ * bound to the one contract the catalog names for it. A pair the catalog
+ * lists with more than one contract is left out, because the wire codes
+ * cannot say which of them Swapuz would credit.
+ */
+const makeSwapuzTickerMap = (
+  coins: SwapuzCoin[],
+  log: Pick<EdgeLog, 'warn'>
+): ChainCodeTickerMap => {
+  const chainCodes = Object.values(MAINNET_CODE_TRANSCRIPTION)
+
+  // network -> ticker -> contracts
+  const contracts = new Map<string, Map<string, Set<string>>>()
+  for (const coin of coins) {
+    for (const network of coin.network) {
+      const contract = network.smartContract?.trim() ?? ''
+      if (contract === '') continue
+      if (network.isActive === false) continue
+      if (!chainCodes.includes(network.shortName)) continue
+
+      const tickers =
+        contracts.get(network.shortName) ?? new Map<string, Set<string>>()
+      const tickerContracts = tickers.get(coin.shortName) ?? new Set<string>()
+      tickerContracts.add(contract)
+      tickers.set(coin.shortName, tickerContracts)
+      contracts.set(network.shortName, tickers)
+    }
+  }
+
+  const out: ChainCodeTickerMap = new Map()
+  for (const [chainCode, tickers] of contracts) {
+    const tokenCodes: Array<{ tokenCode: string; contractAddress: string }> = []
+    for (const [tokenCode, tickerContracts] of tickers) {
+      if (tickerContracts.size > 1) {
+        log.warn(
+          `Swapuz: ${tokenCode} on ${chainCode} names ${tickerContracts.size} contracts, skipping`
+        )
+        continue
+      }
+      for (const contractAddress of tickerContracts) {
+        tokenCodes.push({ tokenCode, contractAddress })
+      }
+    }
+    if (tokenCodes.length > 0) out.set(chainCode, tokenCodes)
+  }
+  return out
+}
+
 export function makeSwapuzPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
-  const { io } = opts
+  const { io, log } = opts
   const { fetchCors = io.fetch } = io
   const { apiKey } = asInitOptions(opts.initOptions)
 
@@ -96,13 +169,43 @@ export function makeSwapuzPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     'api-key': apiKey
   }
 
+  // Per plugin instance, so a second instance (a test) starts empty.
+  let chainCodeTickerMap: ChainCodeTickerMap = new Map()
+  let lastUpdated = 0
+
+  async function fetchSupportedAssets(): Promise<void> {
+    const now = Date.now()
+    if (now - lastUpdated < ASSET_CACHE_MS) return
+
+    try {
+      const response = await fetchCors(uri + 'coins', { headers })
+      if (!response.ok) {
+        throw new Error(`Swapuz coins returned error code ${response.status}`)
+      }
+      const out = parseSwapuzCatalog(await response.json(), log)
+
+      // Replace the catalog only with one that carries tokens. An outage
+      // answering 200 with nothing usable keeps the last good catalog.
+      if (out.size > 0) {
+        chainCodeTickerMap = out
+        lastUpdated = now
+        return
+      }
+      log.warn('Swapuz: coins returned no usable assets')
+    } catch (e: unknown) {
+      log.warn('Swapuz: Error updating supported assets', e)
+    }
+
+    if (now - lastUpdated > MAX_CATALOG_AGE_MS) {
+      chainCodeTickerMap = new Map()
+    }
+  }
+
   const fetchSwapQuoteInner = async (
-    request: EdgeSwapRequestPlugin
+    request: EdgeSwapRequestPlugin,
+    codes: SwapuzCodes
   ): Promise<SwapOrder> => {
     const { fromWallet, toWallet } = request
-
-    checkInvalidTokenIds(INVALID_TOKEN_IDS, request, swapInfo)
-    checkWhitelistedMainnetCodes(MAINNET_CODE_TRANSCRIPTION, request, swapInfo)
 
     // Grab addresses:
     const [fromAddress, toAddress] = await Promise.all([
@@ -115,7 +218,7 @@ export function makeSwapuzPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       toCurrencyCode,
       fromMainnetCode,
       toMainnetCode
-    } = getCodesWithTranscription(request, MAINNET_CODE_TRANSCRIPTION)
+    } = codes
 
     const getQuote = async (mode: 'fix' | 'float'): Promise<SwapOrder> => {
       const { nativeAmount } = request
@@ -316,18 +419,42 @@ export function makeSwapuzPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       const requestTop = convertRequest(req)
       const {
         fromCurrencyCode,
+        fromTokenId,
         toWallet,
         toCurrencyCode,
+        toTokenId,
         nativeAmount,
         quoteFor
       } = requestTop
 
+      checkInvalidTokenIds(INVALID_TOKEN_IDS, requestTop, swapInfo)
+      checkWhitelistedMainnetCodes(
+        MAINNET_CODE_TRANSCRIPTION,
+        requestTop,
+        swapInfo
+      )
+
+      // A token leg is quoted only against a contract the catalog names, so
+      // without a catalog it cannot be quoted at all. Native legs need none.
+      await fetchSupportedAssets()
+      const hasTokenLeg = fromTokenId != null || toTokenId != null
+      if (hasTokenLeg && chainCodeTickerMap.size === 0) {
+        throw new Error('Swapuz is unavailable: no supported assets')
+      }
+      const codes = await getChainAndTokenCodes(
+        requestTop,
+        swapInfo,
+        chainCodeTickerMap,
+        MAINNET_CODE_TRANSCRIPTION
+      )
+
       if (quoteFor !== 'to') {
         const newRequest = await getMaxSwappable(
           fetchSwapQuoteInner,
-          requestTop
+          requestTop,
+          codes
         )
-        const swapOrder = await fetchSwapQuoteInner(newRequest)
+        const swapOrder = await fetchSwapQuoteInner(newRequest, codes)
         return await makeSwapPluginQuote(swapOrder)
       } else {
         // Exit early if trade isn't like kind assets
@@ -346,7 +473,7 @@ export function makeSwapuzPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         let retries = 5
         while (--retries !== 0) {
           requestToHack.nativeAmount = fromQuoteNativeAmount
-          const swapOrder = await fetchSwapQuoteInner(requestToHack)
+          const swapOrder = await fetchSwapQuoteInner(requestToHack, codes)
           if (!('spendInfo' in swapOrder)) break
           if (swapOrder.spendInfo.savedAction?.actionType !== 'swap') {
             throw new Error(
@@ -400,6 +527,37 @@ const asGetRate = asObject({
   // withdrawFee: asNumber,
   minAmount: asNumber
 })
+
+const asSwapuzCoin = asObject({
+  shortName: asString,
+  network: asArray(
+    asObject({
+      shortName: asString,
+      isActive: asOptional(asBoolean),
+      smartContract: asOptional(asString)
+    })
+  )
+})
+
+type SwapuzCoin = ReturnType<typeof asSwapuzCoin>
+
+// A malformed coin row drops that coin, not the whole catalog.
+const asSwapuzCoinsResponse = asObject({
+  result: asArray(asMaybe(asSwapuzCoin))
+})
+
+/**
+ * Read a `/coins` reply into the token map. Throws when the reply is not a
+ * catalog, such as the order body Swapuz has answered `/coins` with.
+ */
+export const parseSwapuzCatalog = (
+  json: unknown,
+  log: Pick<EdgeLog, 'warn'>
+): ChainCodeTickerMap => {
+  const { result } = asSwapuzCoinsResponse(json)
+  const coins = result.filter((coin): coin is SwapuzCoin => coin !== undefined)
+  return makeSwapuzTickerMap(coins, log)
+}
 
 // const asNetwork = asObject({
 //   shortName: asString,
