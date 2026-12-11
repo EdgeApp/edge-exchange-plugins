@@ -317,11 +317,40 @@ const RATE_LIMIT_MESSAGE =
  * nothing about the route, only that the API is not taking calls right now.
  */
 class HoudiniRateLimitError extends Error {
-  constructor() {
+  /**
+   * When the API would take the call again, set when the caller gave up only
+   * because that moment came after its own deadline. A caller with a later
+   * deadline can still wait it out.
+   */
+  readonly retryAtMs: number | undefined
+
+  constructor(retryAtMs?: number) {
     super(RATE_LIMIT_MESSAGE)
     this.name = 'HoudiniRateLimitError'
+    this.retryAtMs = retryAtMs
   }
 }
+
+/**
+ * A call that never got an answer: the connection failed, timed out or was
+ * dropped. The underlying error names the request URL, which means nothing
+ * to the user, so it goes to the log and this sentence goes to the screen.
+ */
+class HoudiniUnreachableError extends Error {
+  constructor() {
+    super('Houdini: the request did not complete, please try again')
+    this.name = 'HoudiniUnreachableError'
+  }
+}
+
+/**
+ * How long the pricing calls of one quote (token lookups, then `quotes`) may
+ * spend waiting out rate limits. The GUI stops waiting on a swap provider
+ * after 60s, so a rate limit that outlasts this budget is reported as one
+ * while the user is still looking. A max quote's sizing pass and its real
+ * quote share one budget, since the GUI's 60s covers both.
+ */
+const QUOTE_REQUEST_BUDGET_MS = 45000
 
 // Attempts at `dex/confirmTx`, which runs after the transaction is out. The
 // wait grows by one base delay per attempt (1s, then 2s).
@@ -519,15 +548,16 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
 
   /**
    * Every call to the partner API. Retries a rate-limited call behind the
-   * window the API reports, and turns an exhausted retry budget into an error
-   * that names the rate limit. Any other status is handed back untouched for
+   * window the API reports, and turns an exhausted retry budget into a
+   * `HoudiniRateLimitError`. A call that gets no answer at all becomes a
+   * `HoudiniUnreachableError`. Any other status is handed back untouched for
    * the caller to interpret.
    *
-   * `validUntilMs` is the moment the thing being sent goes stale (a quote id
-   * expires about 60s after it is issued). Waiting out a window that outlives
-   * it retries something the API will reject anyway, so the call fails as a
-   * rate limit right away rather than hanging the user for the full window and
-   * then reporting an expired quote.
+   * `validUntilMs` is the moment waiting stops being useful: when the quote id
+   * being sent expires (about 60s after it is issued), or when the user stops
+   * waiting on a pricing call. Waiting out a window that outlives it gains
+   * nothing, so the call fails as a rate limit right away rather than hanging
+   * the user for the full window.
    */
   async function fetchHoudini(
     path: string,
@@ -535,11 +565,17 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     validUntilMs?: number
   ): Promise<EdgeFetchResponse> {
     for (let attempt = 0; ; ++attempt) {
-      const response = await fetchCors(uri + path, {
-        ...init,
-        headers,
-        corsBypass
-      })
+      let response: EdgeFetchResponse
+      try {
+        response = await fetchCors(uri + path, {
+          ...init,
+          headers,
+          corsBypass
+        })
+      } catch (error: unknown) {
+        log.warn(`Houdini ${path} request failed:`, String(error))
+        throw new HoudiniUnreachableError()
+      }
       if (response.status !== 429) return response
 
       const text = await response.text()
@@ -549,11 +585,12 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       }
 
       const delayMs = rateLimitDelayMs(attempt, rateLimit?.retryAfter)
-      if (validUntilMs != null && Date.now() + delayMs >= validUntilMs) {
+      const retryAtMs = Date.now() + delayMs
+      if (validUntilMs != null && retryAtMs >= validUntilMs) {
         log.warn(
-          `Houdini rate limited for ${delayMs}ms, longer than this quote lives`
+          `Houdini rate limited for ${delayMs}ms, past the point of waiting`
         )
-        throw new HoudiniRateLimitError()
+        throw new HoudiniRateLimitError(retryAtMs)
       }
       log.warn(
         `Houdini rate limited (${
@@ -588,23 +625,48 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     lookup: Promise<string | undefined>
     expires: number
   }
+
+  /**
+   * True when a shared lookup gave up on a rate limit only because the quote
+   * that started it ran out of time, and this quote's own deadline outlasts
+   * the window. That quote's budget is not this one's to inherit.
+   */
+  const canOutwaitSharedLookup = (
+    error: unknown,
+    deadlineMs: number
+  ): boolean =>
+    error instanceof HoudiniRateLimitError &&
+    error.retryAtMs != null &&
+    error.retryAtMs < deadlineMs
   const tokenIdCache = new Map<string, TokenIdCacheEntry>()
 
   async function resolveTokenId(
     chain: string,
-    contractAddress: string | undefined
+    contractAddress: string | undefined,
+    deadlineMs: number
   ): Promise<string | undefined> {
     const addressKey = contractAddress?.toLowerCase() ?? 'native'
     const cacheKey = `${chain}:${addressKey}`
-    const cached = tokenIdCache.get(cacheKey)
-    if (cached != null && cached.expires > Date.now())
-      return await cached.lookup
+    for (;;) {
+      const cached = tokenIdCache.get(cacheKey)
+      if (cached == null || cached.expires <= Date.now()) break
+      try {
+        return await cached.lookup
+      } catch (error: unknown) {
+        if (!canOutwaitSharedLookup(error, deadlineMs)) throw error
+        // The failed lookup has already evicted itself. Another quote that
+        // was waiting on it may have started the replacement first, so the
+        // loop joins that one, and only an empty slot makes this quote's own
+        // call under its own deadline.
+        if (tokenIdCache.get(cacheKey) === cached) break
+      }
+    }
 
     // The IN-FLIGHT promise is what gets cached, not its result. A quote
     // resolves both legs with `Promise.all`, so a same-asset quote asks the
     // same question twice at once; caching only on completion lets both miss
     // and spend two calls on one answer.
-    const lookup = fetchTokenId(chain, contractAddress, addressKey)
+    const lookup = fetchTokenId(chain, contractAddress, addressKey, deadlineMs)
     const entry: TokenIdCacheEntry = {
       lookup,
       expires: Date.now() + TOKEN_ID_CACHE_TTL_MS
@@ -623,7 +685,8 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
   async function fetchTokenId(
     chain: string,
     contractAddress: string | undefined,
-    addressKey: string
+    addressKey: string,
+    deadlineMs: number
   ): Promise<string | undefined> {
     // The lowercased key goes on the wire, not Edge's own spelling. EVM token
     // metadata carries checksummed (mixed-case) contract addresses, and a
@@ -635,7 +698,7 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       contractAddress != null
         ? `tokens?chain=${chain}&address=${addressKey}&pageSize=100`
         : `tokens?chain=${chain}&mainnet=true&pageSize=100`
-    const response = await fetchHoudini(query)
+    const response = await fetchHoudini(query, {}, deadlineMs)
     if (!response.ok) {
       // Nothing is cached, and nothing is RETURNED either. Returning a miss
       // here would be indistinguishable from the provider answering "no such
@@ -739,7 +802,8 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
 
   const fetchSwapQuoteInner = async (
     request: EdgeSwapRequestPlugin,
-    probeOnly: boolean = false
+    probeOnly: boolean,
+    pricingDeadlineMs: number
   ): Promise<HoudiniOrder> => {
     const { fromWallet, toWallet, quoteFor, nativeAmount } = request
 
@@ -774,8 +838,8 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       toAddress,
       toMemos
     ] = await Promise.all([
-      resolveTokenId(fromMainnet, fromContractAddress),
-      resolveTokenId(toMainnet, toContractAddress),
+      resolveTokenId(fromMainnet, fromContractAddress, pricingDeadlineMs),
+      resolveTokenId(toMainnet, toContractAddress, pricingDeadlineMs),
       getAddress(fromWallet, addressTypeMap[fromWallet.currencyInfo.pluginId]),
       getPayoutAddress(toWallet, isSyntheticDestination),
       getDestinationMemos(toWallet)
@@ -803,7 +867,9 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     // amount (`amountType=receive`) is only offered on fixed-rate quotes.
     const quoteResponse = await fetchHoudini(
       `quotes?amount=${exchangeAmount}&from=${fromTokenId}&to=${toTokenId}` +
-        (reverseQuote ? '&amountType=receive&fixed=true' : '')
+        (reverseQuote ? '&amountType=receive&fixed=true' : ''),
+      {},
+      pricingDeadlineMs
     )
     if (!quoteResponse.ok) {
       // Surface the API's own human-readable message when it carries one
@@ -1404,14 +1470,21 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         swapInfo
       )
 
-      // The probe flag rides the extra argument `getMaxSwappable` forwards, so
-      // only the max-sizing pass skips creating an exchange.
+      // The probe flag rides the extra arguments `getMaxSwappable` forwards, so
+      // only the max-sizing pass skips creating an exchange. The deadline rides
+      // along too, so the sizing pass and the real quote share one budget.
+      const pricingDeadlineMs = Date.now() + QUOTE_REQUEST_BUDGET_MS
       const newRequest = await getMaxSwappable(
         fetchSwapQuoteInner,
         request,
-        true
+        true,
+        pricingDeadlineMs
       )
-      const swapOrder = await fetchSwapQuoteInner(newRequest)
+      const swapOrder = await fetchSwapQuoteInner(
+        newRequest,
+        false,
+        pricingDeadlineMs
+      )
       const quote = await makeSwapPluginQuote(swapOrder)
       const { dexOrderId } = swapOrder
       if (dexOrderId == null) return quote
