@@ -1098,6 +1098,23 @@ describe('houdini offline behaviors', function () {
     ).equals(3)
   })
 
+  it('does not retry a dex confirmation once the rate limit is spent', async function () {
+    // The rate-limit retries already waited out their own windows, so a
+    // second confirmation attempt would only queue behind the same limit.
+    const run = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [dexQuote],
+      autobotStatuses: [503],
+      confirmStatuses: [429]
+    })
+    const quote = await quoteSonicToStellar(run)
+
+    await quote.approve()
+    const failures = run.warnings.filter(line => line.includes('confirmTx'))
+    expect(failures.length).equals(1)
+    expect(failures[0]).contains('rate limit')
+  })
+
   it('does not retry a direct dex confirmation the provider refused', async function () {
     const run = makeScriptedPlugin({
       nativeAddress: '',

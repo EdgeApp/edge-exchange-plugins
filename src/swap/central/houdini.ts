@@ -311,6 +311,18 @@ const RATE_LIMIT_MAX_DELAY_MS = 30000
 const RATE_LIMIT_MESSAGE =
   'Houdini: rate limit exceeded, please try again shortly'
 
+/**
+ * A call the API kept rate limiting after its retries, or whose next retry
+ * would outlive the quote it carries. Callers tell it apart by type: it says
+ * nothing about the route, only that the API is not taking calls right now.
+ */
+class HoudiniRateLimitError extends Error {
+  constructor() {
+    super(RATE_LIMIT_MESSAGE)
+    this.name = 'HoudiniRateLimitError'
+  }
+}
+
 // Attempts at `dex/confirmTx`, which runs after the transaction is out. The
 // wait grows by one base delay per attempt (1s, then 2s).
 const DEX_CONFIRM_MAX_ATTEMPTS = 3
@@ -533,7 +545,7 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       const text = await response.text()
       const rateLimit = asHoudiniRateLimitError(text)
       if (attempt >= RATE_LIMIT_MAX_RETRIES) {
-        throw new Error(RATE_LIMIT_MESSAGE)
+        throw new HoudiniRateLimitError()
       }
 
       const delayMs = rateLimitDelayMs(attempt, rateLimit?.retryAfter)
@@ -541,7 +553,7 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         log.warn(
           `Houdini rate limited for ${delayMs}ms, longer than this quote lives`
         )
-        throw new Error(RATE_LIMIT_MESSAGE)
+        throw new HoudiniRateLimitError()
       }
       log.warn(
         `Houdini rate limited (${
@@ -681,7 +693,7 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         retryable = response.status >= 500
       } catch (error: unknown) {
         failure = String(error)
-        retryable = !failure.includes(RATE_LIMIT_MESSAGE)
+        retryable = !(error instanceof HoudiniRateLimitError)
       }
       log.warn(
         `Houdini dex/confirmTx failed for order ${id}, tx ${txHash} (attempt ${attempt} of ${DEX_CONFIRM_MAX_ATTEMPTS}): ${failure}`
