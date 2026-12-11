@@ -1,0 +1,10 @@
+{
+  "capturedAt": "2026-12-11T00:27:20Z",
+  "request": "POST /v2/exchanges (candidate 1 of a 916.36 POL fixed receive quote; candidate 2 then returned 200)",
+  "status": 503,
+  "body": {
+    "code": "PRICE_QUOTES_NOT_RETRIEVED",
+    "requestId": "f7b23d5d-7f4c-4118-9daa-caad5cb44d9c",
+    "message": "Could not retrieve price quotes. Try to use a different amount or a different pair. If using Private mode, try Semi-Private"
+  }
+}
