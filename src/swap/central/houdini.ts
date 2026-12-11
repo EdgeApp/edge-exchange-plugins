@@ -1031,11 +1031,11 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     // standard is the only thing on offer down to 10 USD. Private stays
     // preferred wherever the API offers it.
     //
-    // Houdini prices exact-out on fixed-rate quotes alone, which its private
-    // routing does not serve, so a private request priced by the receive side
-    // finds nothing and declines. That is the honest answer: the caller can
-    // re-price by the send side and keep its privacy, which is what the send
-    // scene's fixed-to fallback does.
+    // Houdini prices exact-out on fixed-rate quotes alone, and lists private
+    // routes for them only at some amounts, so a private request priced by the
+    // receive side can find nothing and decline. That is the honest answer:
+    // the caller can re-price by the send side and keep its privacy, which is
+    // what the swap and send scenes' fixed-to fallbacks do.
     const privateOnly = request.privacy === 'required'
 
     // A dex route is an on-chain contract call that the user's own wallet
