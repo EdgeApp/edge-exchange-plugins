@@ -30,6 +30,7 @@ import { describe, it } from 'mocha'
 import path from 'path'
 
 import {
+  DEX_CONFIRM_RATE_LIMIT_WAIT_MS,
   makeHoudiniPlugin,
   quoteValidUntilMs,
   rateLimitDelayMs
@@ -70,6 +71,28 @@ const toResponse = (cached: CachedResponse): FetchResponseLike => ({
   status: cached.status,
   json: async () => JSON.parse(cached.body),
   text: async () => cached.body
+})
+
+/**
+ * A 429 in the shape the live API sends, for a per-minute budget of `limit`
+ * calls of the given kind.
+ */
+const rateLimitReply = (
+  limit: number,
+  operationType: string,
+  retryAfter?: number
+): object => ({
+  code: 'RATE_LIMIT_EXCEEDED',
+  requestId: '00000000-0000-0000-0000-000000000000',
+  ...(retryAfter == null ? {} : { retryAfter }),
+  meta: {
+    ...(retryAfter == null ? {} : { retryAfter }),
+    limit,
+    windowType: 'minute',
+    operationType,
+    tier: 'pro'
+  },
+  message: `PRO tier: ${limit} ${operationType} requests per minute.`
 })
 
 /** The last create-exchange request body, for asserting what went out. */
@@ -545,6 +568,21 @@ const PRICE_QUOTES_NOT_RETRIEVED: unknown = JSON.parse(
   )
 ).body
 
+/**
+ * Houdini's 429 once a key's daily quote budget is spent, captured live from
+ * `GET /v2/quotes`. `retryAfter` is the rest of the day.
+ */
+const DAILY_QUOTE_BUDGET_SPENT: ScriptedReply = JSON.parse(
+  fs.readFileSync(
+    path.join(
+      __dirname,
+      'houdiniReplies',
+      'quotes-429-daily-quote-budget.json'
+    ),
+    'utf8'
+  )
+)
+
 /** A scripted reply with an explicit status and body. */
 interface ScriptedReply {
   status: number
@@ -567,7 +605,7 @@ interface Script {
    * once the list runs out, so `[429]` rate-limits forever and `[429, 200]`
    * rate-limits once. Every status list also takes `TRANSPORT_FAILURE`.
    */
-  quoteStatuses?: number[]
+  quoteStatuses?: Array<number | ScriptedReply>
   /**
    * Chains the provider lists tokens for but serves no native coin on. The
    * token list still answers 200 for them, it just holds nothing that matches,
@@ -725,12 +763,7 @@ const makeScriptedPlugin = (script: Script): ScriptedRun => {
         tokenStatuses[Math.min(tokenCall++, tokenStatuses.length - 1)]
       if (tokenStatus === TRANSPORT_FAILURE) throw transportFailure(url)
       if (tokenStatus === 429) {
-        return reply(429, {
-          type: 'RATE_LIMIT_EXCEEDED',
-          limit: 5,
-          windowMs: 60000,
-          ...(retryAfter == null ? {} : { retryAfter })
-        })
+        return reply(429, rateLimitReply(5, 'token', retryAfter))
       }
       if (tokenStatus !== 200) return reply(tokenStatus, { message: 'nope' })
       const chain = /chain=([^&]*)/.exec(path)?.[1] ?? ''
@@ -765,14 +798,10 @@ const makeScriptedPlugin = (script: Script): ScriptedRun => {
       run.quoteUrls.push(path)
       const status =
         quoteStatuses[Math.min(quoteCall++, quoteStatuses.length - 1)]
+      if (typeof status === 'object') return reply(status.status, status.body)
       if (status === TRANSPORT_FAILURE) throw transportFailure(url)
       if (status === 429) {
-        return reply(429, {
-          type: 'RATE_LIMIT_EXCEEDED',
-          limit: 5,
-          windowMs: 60000,
-          ...(retryAfter == null ? {} : { retryAfter })
-        })
+        return reply(429, rateLimitReply(5, 'quote', retryAfter))
       }
       return reply(200, { quotes })
     }
@@ -787,12 +816,7 @@ const makeScriptedPlugin = (script: Script): ScriptedRun => {
       if (orderStatus === TRANSPORT_FAILURE) throw transportFailure(url)
       if (orderStatus === 503) return reply(503, PRICE_QUOTES_NOT_RETRIEVED)
       if (orderStatus === 429) {
-        return reply(429, {
-          type: 'RATE_LIMIT_EXCEEDED',
-          limit: 1,
-          windowMs: 60000,
-          ...(retryAfter == null ? {} : { retryAfter })
-        })
+        return reply(429, rateLimitReply(1, 'exchange', retryAfter))
       }
       if (orderStatus === 409) {
         // A fixed-rate route's static deposit address held by another live
@@ -835,6 +859,9 @@ const makeScriptedPlugin = (script: Script): ScriptedRun => {
       const confirmStatus =
         confirmStatuses[Math.min(confirmCall++, confirmStatuses.length - 1)]
       if (confirmStatus === TRANSPORT_FAILURE) throw transportFailure(url)
+      if (confirmStatus === 429) {
+        return reply(429, rateLimitReply(1, 'confirm', retryAfter))
+      }
       return reply(confirmStatus, confirmStatus === 200 ? {} : 'confirm failed')
     }
 
@@ -1168,6 +1195,105 @@ describe('houdini offline behaviors', function () {
     const failures = run.warnings.filter(line => line.includes('confirmTx'))
     expect(failures.length).equals(1)
     expect(failures[0]).contains('rate limit')
+  })
+
+  it('does not hold a dex send open behind a long rate-limit window', async function () {
+    // The funds have already left by the time the confirmation runs, so a
+    // window of an hour fails the report to the log instead of hanging
+    // `approve` for the hour.
+    const run = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [dexQuote],
+      autobotStatuses: [503],
+      confirmStatuses: [429],
+      retryAfter: 3600
+    })
+    const quote = await quoteSonicToStellar(run)
+
+    const start = Date.now()
+    await quote.approve()
+    expect(Date.now() - start).is.lessThan(5000)
+    expect(run.confirmBodies.length).equals(1)
+    expect(run.warnings.join(' ')).contains('past the point of waiting')
+    const failures = run.warnings.filter(line => line.includes('confirmTx'))
+    expect(failures.length).equals(1)
+    expect(failures[0]).contains('rate limit')
+  })
+
+  it('waits out a per-minute window before reporting a dex send', async function () {
+    // The confirmation is the only link between the broadcast and the order,
+    // so Houdini's one-per-minute window is waited out rather than dropped.
+    // An hour-long window still fails at once (the test above).
+    expect(DEX_CONFIRM_RATE_LIMIT_WAIT_MS).is.greaterThan(
+      rateLimitDelayMs(0, 60)
+    )
+    expect(DEX_CONFIRM_RATE_LIMIT_WAIT_MS).is.lessThan(
+      rateLimitDelayMs(0, 3600)
+    )
+  })
+
+  it('spends one rate-limit budget across every dex confirmation attempt', async function () {
+    // A waited-out window followed by a 5xx used to hand the next attempt a
+    // fresh budget, so a slow API could hold `approve` open for minutes after
+    // the funds had left. The clock jumps by the whole budget halfway through
+    // the first one-second wait, so that wait spends it and the second
+    // attempt's 429 gives up instead of waiting again.
+    const run = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [dexQuote],
+      autobotStatuses: [503],
+      confirmStatuses: [429, 503, 429, 200],
+      retryAfter: 1
+    })
+    const quote = await quoteSonicToStellar(run)
+
+    const realNow = Date.now
+    let waitStartMs = 0
+    Date.now = () => {
+      const nowMs = realNow()
+      if (run.confirmBodies.length === 1 && waitStartMs === 0) {
+        waitStartMs = nowMs
+      }
+      const jumped = waitStartMs !== 0 && nowMs - waitStartMs > 500
+      return nowMs + (jumped ? DEX_CONFIRM_RATE_LIMIT_WAIT_MS : 0)
+    }
+    try {
+      await quote.approve()
+    } finally {
+      Date.now = realNow
+    }
+    expect(run.confirmBodies.length).equals(3)
+    const failures = run.warnings.filter(line => line.includes('confirmTx'))
+    expect(failures.length).equals(2)
+    expect(failures[1]).contains('rate limit')
+  })
+
+  it('waits out a dex rate limit however long the earlier attempts took', async function () {
+    // The budget used to be a deadline set before the first attempt, so time
+    // spent on requests ate into it and a per-minute window could no longer
+    // fit. The clock jumps to within a second of that old deadline before the
+    // first answer; the wait is still taken and the report still lands.
+    const run = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [dexQuote],
+      autobotStatuses: [503],
+      confirmStatuses: [429, 200],
+      retryAfter: 1
+    })
+    const quote = await quoteSonicToStellar(run)
+
+    const realNow = Date.now
+    Date.now = () =>
+      realNow() +
+      (run.confirmBodies.length >= 1 ? DEX_CONFIRM_RATE_LIMIT_WAIT_MS - 500 : 0)
+    try {
+      await quote.approve()
+    } finally {
+      Date.now = realNow
+    }
+    expect(run.confirmBodies.length).equals(2)
+    const failures = run.warnings.filter(line => line.includes('confirmTx'))
+    expect(failures.length).equals(0)
   })
 
   it('does not retry a direct dex confirmation the provider refused', async function () {
@@ -2458,6 +2584,27 @@ describe('houdini offline behaviors', function () {
       expect(action.privacy).equals(privacy === 'required')
       expect(action).not.to.have.property('payoutWalletId')
     }
+  })
+
+  it('fails at once when the daily quote budget is spent', async function () {
+    // Replays the live reply. The daily budget reports a `retryAfter` of most of a day. Retrying it
+    // on a short backoff spends three more calls and seven seconds of the
+    // user's wait on an answer that cannot change.
+    const start = Date.now()
+    const run = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [privateQuote],
+      quoteStatuses: [DAILY_QUOTE_BUDGET_SPENT]
+    })
+    const error = await quoteSonicToStellar(run).then(
+      () => undefined,
+      (error: unknown) => error
+    )
+
+    expect(String(error)).contains('rate limit exceeded')
+    expect(Date.now() - start).is.lessThan(1000)
+    expect(run.quoteUrls.length).equals(1)
+    expect(run.warnings.join(' ')).contains('past the point of waiting')
   })
 
   it('retries a rate-limited call behind the window the API reports', async function () {

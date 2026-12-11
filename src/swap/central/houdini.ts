@@ -340,16 +340,22 @@ function failsEveryRoute(status: number, failure: HoudiniFailure): boolean {
 }
 
 /**
- * The 429 envelope, per Houdini's rate-limits-and-tiers doc. `retryAfter` is
- * in seconds and names the earliest moment the window reopens.
+ * The 429 envelope as the live API sends it. `retryAfter` is in seconds and
+ * names the earliest moment the window reopens; `meta` says which budget ran
+ * out, for example `{ limit: 5000, windowType: 'day' }` for the daily quote
+ * budget, whose `retryAfter` can be most of a day.
  */
 const asHoudiniRateLimitError = asMaybe(
   asJSON(
     asObject({
-      type: asValue('RATE_LIMIT_EXCEEDED'),
+      code: asValue('RATE_LIMIT_EXCEEDED'),
       retryAfter: asOptional(asNumber),
-      limit: asOptional(asNumber),
-      windowMs: asOptional(asNumber)
+      meta: asOptional(
+        asObject({
+          limit: asOptional(asNumber),
+          windowType: asOptional(asString)
+        }).withRest
+      )
     }).withRest
   )
 )
@@ -369,6 +375,11 @@ const RATE_LIMIT_MESSAGE =
  * would outlive the quote it carries. Callers tell it apart by type: it says
  * nothing about the route, only that the API is not taking calls right now.
  */
+/** Rate-limit waiting that several calls draw from, in milliseconds. */
+interface RateLimitAllowance {
+  waitMs: number
+}
+
 class HoudiniRateLimitError extends Error {
   /**
    * When the API would take the call again, set when the caller gave up only
@@ -409,6 +420,16 @@ const QUOTE_REQUEST_BUDGET_MS = 45000
 // wait grows by one base delay per attempt (1s, then 2s).
 const DEX_CONFIRM_MAX_ATTEMPTS = 3
 const DEX_CONFIRM_RETRY_DELAY_MS = 1000
+
+// How long all `dex/confirmTx` attempts together may spend waiting out rate
+// limits. The report is the only link between the broadcast and the order, so
+// a per-minute window (`retryAfter` near 60s) is waited out. Only the waits
+// count, not requests or retry pauses, so that first window fits however long
+// earlier attempts took. It runs inside `approve` after the funds have left,
+// so a 429 whose window lasts an hour or a day fails the report (and lands in
+// the log for support) rather than holding the send open for that window, and
+// a waited window followed by a 5xx does not buy the next attempt a fresh one.
+export const DEX_CONFIRM_RATE_LIMIT_WAIT_MS = 75000
 
 // How long a dex report waits on autobot before confirming directly.
 const AUTOBOT_REPORT_TIMEOUT_MS = 10000
@@ -611,11 +632,17 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
    * waiting on a pricing call. Waiting out a window that outlives it gains
    * nothing, so the call fails as a rate limit right away rather than hanging
    * the user for the full window.
+   *
+   * `allowance` is rate-limit waiting shared by several calls, for a caller
+   * whose calls together must not wait longer than one budget. Each wait is
+   * taken out of it, and a window longer than what is left fails the same way
+   * as one past `validUntilMs`.
    */
   async function fetchHoudini(
     path: string,
     init: { method?: string; body?: string } = {},
-    validUntilMs?: number
+    validUntilMs?: number,
+    allowance?: RateLimitAllowance
   ): Promise<EdgeFetchResponse> {
     for (let attempt = 0; ; ++attempt) {
       let response: EdgeFetchResponse
@@ -639,18 +666,22 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
 
       const delayMs = rateLimitDelayMs(attempt, rateLimit?.retryAfter)
       const retryAtMs = Date.now() + delayMs
-      if (validUntilMs != null && retryAtMs >= validUntilMs) {
+      const pastDeadline = validUntilMs != null && retryAtMs >= validUntilMs
+      const pastAllowance = allowance != null && delayMs > allowance.waitMs
+      if (pastDeadline || pastAllowance) {
         log.warn(
           `Houdini rate limited for ${delayMs}ms, past the point of waiting`
         )
         throw new HoudiniRateLimitError(retryAtMs)
       }
       log.warn(
-        `Houdini rate limited (${
-          rateLimit?.limit ?? '?'
-        }/window), retrying in ${delayMs}ms`
+        `Houdini rate limited (${rateLimit?.meta?.limit ?? '?'}/${
+          rateLimit?.meta?.windowType ?? 'window'
+        }), retrying in ${delayMs}ms`
       )
+      const waitStartMs = Date.now()
       await snooze(delayMs)
+      if (allowance != null) allowance.waitMs -= Date.now() - waitStartMs
     }
   }
 
@@ -803,14 +834,17 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
    * which is the pair a manual report needs.
    */
   async function confirmDexTx(id: string, txHash: string): Promise<void> {
+    const allowance = { waitMs: DEX_CONFIRM_RATE_LIMIT_WAIT_MS }
     for (let attempt = 1; attempt <= DEX_CONFIRM_MAX_ATTEMPTS; ++attempt) {
       let failure: string
       let retryable: boolean
       try {
-        const response = await fetchHoudini('dex/confirmTx', {
-          method: 'POST',
-          body: JSON.stringify({ id, txHash })
-        })
+        const response = await fetchHoudini(
+          'dex/confirmTx',
+          { method: 'POST', body: JSON.stringify({ id, txHash }) },
+          undefined,
+          allowance
+        )
         if (response.ok) return
         failure = `${response.status} ${await response.text()}`
         retryable = response.status >= 500
