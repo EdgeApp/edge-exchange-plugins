@@ -3,6 +3,9 @@
 ## Unreleased
 
 - changed: (Godex) Send affiliate_id on the /info and /info-revert rate requests, as /transaction already does
+- fixed: (Houdini) Try the next route when one route fails to create an order
+- fixed: (Houdini) Show Houdini's error reason instead of a request URL or raw reply
+- fixed: (Houdini) Fail at once when the daily quote limit is spent
 
 ## 2.64.0 (2026-11-19)
 

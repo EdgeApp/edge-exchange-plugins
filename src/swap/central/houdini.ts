@@ -88,7 +88,7 @@ const asInitOptions = asObject({
 // The order status page is on the app host, keyed by a query parameter. The
 // marketing site has no order route.
 const orderUri = 'https://app.houdini.com/order-details?houdiniId='
-const uri = 'https://api-partner.houdiniswap.com/v2/'
+export const HOUDINI_URI = 'https://api-partner.houdiniswap.com/v2/'
 
 // Houdini quotes/exchanges are keyed by an opaque token id, so destination
 // addresses pass straight through. Zcash is the lone exception: Houdini only
@@ -198,7 +198,7 @@ const asHoudiniToken = asObject({
   address: asEither(asNull, asString)
 })
 
-const asHoudiniTokensResponse = asObject({
+export const asHoudiniTokensResponse = asObject({
   tokens: asArray(asMaybe(asHoudiniToken))
 })
 
@@ -218,7 +218,7 @@ const asHoudiniQuote = asObject({
 
 type HoudiniQuote = ReturnType<typeof asHoudiniQuote>
 
-const asHoudiniQuotesResponse = asObject({
+export const asHoudiniQuotesResponse = asObject({
   quotes: asArray(asMaybe(asHoudiniQuote))
 })
 
@@ -271,7 +271,7 @@ interface HoudiniFailure {
  * that is not the envelope reports `endpoint` and the status; callers log
  * the raw text.
  */
-function readHoudiniFailure(
+export function readHoudiniFailure(
   endpoint: string,
   status: number,
   text: string
@@ -647,7 +647,7 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     for (let attempt = 0; ; ++attempt) {
       let response: EdgeFetchResponse
       try {
-        response = await fetchCors(uri + path, {
+        response = await fetchCors(HOUDINI_URI + path, {
           ...init,
           headers,
           corsBypass

@@ -37,6 +37,7 @@
     "prepare": "husky install && npm-run-all clean node types webpack",
     "start": "webpack serve",
     "test": "nyc mocha 'test/**/*.test.ts'",
+    "nettest": "nyc mocha --config .nettest.mocharc.json",
     "types": "tsc",
     "mapctl": "node -r sucrase/register scripts/mapctl.ts",
     "webpack": "webpack && cp -r android/src/main/assets/edge-exchange-plugins dist",
