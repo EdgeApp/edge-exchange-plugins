@@ -3,6 +3,7 @@
 ## Unreleased
 
 - changed: (Godex) Send affiliate_id on the /info and /info-revert rate requests, as /transaction already does
+- fixed: (Swapuz) Legacy Optimism USDT no longer quotes as the USDT0 that Swapuz lists under the same ticker
 
 ## 2.64.0 (2026-11-19)
 
