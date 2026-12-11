@@ -254,7 +254,13 @@ interface HoudiniFailure {
   code: string | undefined
   /** The keys of the envelope's `fields`, naming what a validation rejected. */
   fieldKeys: string[]
-  /** What to report: the API's own reason, or the status and raw body. */
+  /** True when the body was the error envelope, so `message` is Houdini's. */
+  fromEnvelope: boolean
+  /**
+   * What to report: the API's own reason, or the endpoint and status when the
+   * body is not the envelope. A raw body (an HTML error page from a proxy, a
+   * stack trace) means nothing to the user, so it is never part of this.
+   */
   message: string
 }
 
@@ -262,7 +268,8 @@ interface HoudiniFailure {
  * Reads a failed response body once. The message is the most specific
  * human-readable reason the error envelope carries: field messages win over
  * the top-level one, which is generic exactly when they are present. A body
- * that is not the envelope reports `endpoint`, the status and the raw text.
+ * that is not the envelope reports `endpoint` and the status; callers log
+ * the raw text.
  */
 function readHoudiniFailure(
   endpoint: string,
@@ -274,7 +281,8 @@ function readHoudiniFailure(
     return {
       code: undefined,
       fieldKeys: [],
-      message: `Houdini ${endpoint} returned ${status}: ${text}`
+      fromEnvelope: false,
+      message: `Houdini ${endpoint} failed (${status})`
     }
   }
 
@@ -289,6 +297,7 @@ function readHoudiniFailure(
   return {
     code: apiError.code,
     fieldKeys: Object.keys(apiError.fields ?? {}),
+    fromEnvelope: true,
     message: `Houdini: ${reason}`
   }
 }
@@ -749,9 +758,16 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       // token", so a bad minute at the API would read to the user as a pair
       // Houdini cannot route. Throwing names the real cause, the same way the
       // quote path surfaces its own failures.
+      // The status rides along because a lookup failure reads like a missing
+      // token without it.
       const text = await response.text()
-      log.warn('Houdini tokens lookup error:', text)
-      throw new Error(`Houdini tokens returned ${response.status}: ${text}`)
+      log.warn(`Houdini tokens lookup error (${response.status}):`, text)
+      const failure = readHoudiniFailure('tokens', response.status, text)
+      throw new Error(
+        failure.fromEnvelope
+          ? `${failure.message} (${response.status})`
+          : failure.message
+      )
     }
     const { tokens } = cleanResponse(
       asHoudiniTokensResponse,
@@ -918,10 +934,12 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     if (!quoteResponse.ok) {
       // Surface the API's own human-readable message when it carries one
       // (e.g. "Amount is too low, minimum is 25 USD") instead of raw JSON:
+      const text = await quoteResponse.text()
+      log.warn(`Houdini quotes error (${quoteResponse.status}):`, text)
       const { message } = readHoudiniFailure(
         'quotes',
         quoteResponse.status,
-        await quoteResponse.text()
+        text
       )
       throw new Error(message)
     }
@@ -1155,7 +1173,8 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     let order: ReturnType<typeof asHoudiniOrder> | undefined
     // What to report when no candidate yields an order. A reason Houdini
     // stated outranks one this plugin wrote (a dropped request, an unsignable
-    // dex route), whichever candidate failed last:
+    // dex route, the status line for a reply that was not Houdini's envelope),
+    // whichever candidate failed last:
     let lastError: { message: string; fromHoudini: boolean } | undefined
     const noteFailure = (message: string, fromHoudini: boolean): void => {
       if (fromHoudini || lastError == null || !lastError.fromHoudini) {
@@ -1196,15 +1215,13 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     const readOrderFailure = async (
       response: EdgeFetchResponse
     ): Promise<void> => {
-      const failure = readHoudiniFailure(
-        'exchange',
-        response.status,
-        await response.text()
-      )
+      const text = await response.text()
+      log.warn(`Houdini exchange error (${response.status}):`, text)
+      const failure = readHoudiniFailure('exchange', response.status, text)
       if (failsEveryRoute(response.status, failure)) {
         throw new Error(failure.message)
       }
-      noteFailure(failure.message, true)
+      noteFailure(failure.message, failure.fromEnvelope)
     }
     // The route the order was created on, for the trust boundary below: on a
     // reverse quote its published from-side ceiling is the only local bound

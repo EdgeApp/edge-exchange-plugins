@@ -2033,6 +2033,37 @@ describe('houdini offline behaviors', function () {
       expect(await quoteError(dropLast)).equals(`Error: ${unpriced}`)
     })
 
+    it('reports a reply that is not Houdini envelope by status alone', async function () {
+      // A proxy error page means nothing to the user, so it goes to the log.
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: threeRoutes,
+        orderStatuses: [
+          { status: 502, body: '<html><h1>502 Bad Gateway</h1></html>' }
+        ]
+      })
+      expect(await quoteError(run)).equals(
+        'Error: Houdini exchange failed (502)'
+      )
+      const logged = run.warnings.filter(line => line.includes('Bad Gateway'))
+      expect(logged.length).equals(3)
+    })
+
+    it('keeps Houdini reason over a later proxy error', async function () {
+      // A status line for a body that was not Houdini's envelope is this
+      // plugin's own wording, so it must not bury what Houdini said.
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: threeRoutes,
+        orderStatuses: [
+          503,
+          { status: 502, body: '<html><h1>502 Bad Gateway</h1></html>' }
+        ]
+      })
+      expect(await quoteError(run)).equals(`Error: ${unpriced}`)
+      expect(run.orderBodies.length).equals(3)
+    })
+
     it('takes a dex route after a standard one fails', async function () {
       const run = makeScriptedPlugin({
         nativeAddress: '',
@@ -2328,7 +2359,7 @@ describe('houdini offline behaviors', function () {
 
     expect(error == null).equals(false)
     expect(String(error)).does.not.contain('SwapCurrencyError')
-    expect(String(error)).contains('503')
+    expect(String(error)).equals('Error: Houdini: nope (503)')
   })
 
   it('reports a floating rate on a forward quote and a fixed one on a reverse quote', async function () {
