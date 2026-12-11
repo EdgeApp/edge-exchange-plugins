@@ -4,6 +4,7 @@ import {
   EdgeCurrencyWallet,
   EdgeSpendInfo,
   EdgeSwapPlugin,
+  EdgeSwapQuote,
   EdgeSwapRequest,
   EdgeToken,
   EdgeTransaction
@@ -13,6 +14,7 @@ import { afterEach, beforeEach, describe, it } from 'mocha'
 import { makeSwapuzPlugin } from '../src/swap/central/swapuz'
 import cannedOrderReply from './swapuzFixtures/cannedOrderReply.json'
 import coinsUsdtEth from './swapuzFixtures/coinsUsdtEth.json'
+import recordedOrder from './swapuzFixtures/order.json'
 
 const ETH_ADDRESS = '0x9A5c4A9F9E6f3fC7f8E1B8B0C9d5e6A7B8C9d0E1'
 const OP_ADDRESS = '0x2B3c4D5e6F7a8B9c0D1e2F3a4B5c6D7e8F9a0B1c'
@@ -217,12 +219,18 @@ type CatalogReply =
 interface FakeIoLog {
   uris: string[]
   orderBodies: Array<Record<string, unknown>>
+  warnings: string[]
 }
 
 interface FakeIo {
   log: FakeIoLog
   /** Swap the `/coins` reply for the next fetch. */
   catalog: CatalogReply
+  /**
+   * Fields Swapuz echoes back on a created order, given the order request.
+   * By default the reply carries no echo of the assets, as older replies did.
+   */
+  orderEcho: (body: Record<string, unknown>) => Record<string, unknown>
   plugin: EdgeSwapPlugin
 }
 
@@ -237,8 +245,9 @@ const makeFakeIo = (
   catalog: CatalogReply = { kind: 'ok', coins: makeCatalog() }
 ): FakeIo => {
   const io: FakeIo = {
-    log: { uris: [], orderBodies: [] },
+    log: { uris: [], orderBodies: [], warnings: [] },
     catalog,
+    orderEcho: () => ({}),
     plugin: (undefined as unknown) as EdgeSwapPlugin
   }
 
@@ -276,7 +285,8 @@ const makeFakeIo = (
         addressFrom: DEPOSIT_ADDRESS,
         addressTo: body.address,
         memoFrom: null,
-        finishPayment: '2099-01-01T00:00:00'
+        finishPayment: '2099-01-01T00:00:00',
+        ...io.orderEcho(body)
       },
       status: 200
     })
@@ -285,7 +295,11 @@ const makeFakeIo = (
   io.plugin = makeSwapuzPlugin(({
     io: { fetchCors },
     initOptions: { apiKey: 'test-key' },
-    log: { warn() {} }
+    log: {
+      warn(...args: unknown[]) {
+        io.log.warnings.push(args.map(String).join(' '))
+      }
+    }
   } as unknown) as EdgeCorePluginOptions)
   return io
 }
@@ -598,6 +612,146 @@ describe('swapuz', function () {
 
     assert.include(error.message, 'Swapuz is unavailable')
     assert.lengthOf(io.log.orderBodies, 1)
+  })
+
+  /** Echo the order exactly as requested, the way a good order replies. */
+  const faithfulEcho = (
+    body: Record<string, unknown>
+  ): Record<string, unknown> => ({
+    from: { shortName: body.from },
+    to: { shortName: body.to },
+    addressFromNetwork: body.fromNetwork,
+    addressToNetwork: body.toNetwork
+  })
+
+  it('accepts an order that echoes the requested assets', async function () {
+    const io = makeFakeIo()
+    io.orderEcho = faithfulEcho
+    await fetchQuote(io.plugin, usdt0ToEth())
+
+    assert.lengthOf(io.log.orderBodies, 1)
+    assert.deepEqual(io.log.warnings, [])
+  })
+
+  // A live order for 150 USDT on OPTIMISM to USDT on ETH, as Swapuz created it.
+  const recordedOrderAddress = recordedOrder.result.addressTo
+  const makeRecordedEthWallet = (): EdgeCurrencyWallet =>
+    makeFakeWallet({
+      pluginId: 'ethereum',
+      currencyCode: 'ETH',
+      address: recordedOrderAddress,
+      multiplier: '1000000000000000000',
+      tokens: [
+        {
+          tokenId: ETH_USDT_TOKEN_ID,
+          currencyCode: 'USDT',
+          contractAddress: ETH_USDT_CONTRACT,
+          multiplier: '1000000'
+        }
+      ]
+    })
+
+  it('accepts the recorded order for the assets it names', async function () {
+    const io = makeFakeIo()
+    io.orderEcho = () => recordedOrder.result
+    const quote = await fetchQuote(
+      io.plugin,
+      makeRequest(
+        makeOptimismWallet(),
+        USDT0_TOKEN_ID,
+        makeRecordedEthWallet(),
+        ETH_USDT_TOKEN_ID,
+        '150000000'
+      )
+    )
+
+    assert.equal((quote as EdgeSwapQuote).toNativeAmount, '142710000')
+    assert.deepEqual(io.log.warnings, [])
+  })
+
+  it('refuses the recorded order for a native ETH request', async function () {
+    const io = makeFakeIo()
+    io.orderEcho = () => recordedOrder.result
+    const error = await expectError(
+      fetchQuote(
+        io.plugin,
+        makeRequest(
+          makeOptimismWallet(),
+          USDT0_TOKEN_ID,
+          makeRecordedEthWallet(),
+          null,
+          '150000000'
+        )
+      )
+    )
+
+    assert.equal(error.name, 'SwapuzOrderMismatchError')
+  })
+
+  it('refuses an order for another source asset without a float retry', async function () {
+    const io = makeFakeIo()
+    io.orderEcho = body => ({
+      ...faithfulEcho(body),
+      from: { shortName: 'USDC' }
+    })
+    const error = await expectError(fetchQuote(io.plugin, usdt0ToEth()))
+
+    assert.equal(error.name, 'SwapuzOrderMismatchError')
+    // The fixed-rate order is refused without trying a floating-rate one.
+    assert.lengthOf(io.log.orderBodies, 1)
+    assert.equal(io.log.orderBodies[0].mode, 'fix')
+  })
+
+  it('refuses an order for another destination asset', async function () {
+    const io = makeFakeIo()
+    io.orderEcho = body => ({ ...faithfulEcho(body), to: { shortName: 'BTC' } })
+    const error = await expectError(fetchQuote(io.plugin, usdt0ToEth()))
+
+    assert.equal(error.name, 'SwapuzOrderMismatchError')
+    assert.lengthOf(io.log.orderBodies, 1)
+  })
+
+  it('refuses an order that pays out to another address', async function () {
+    const io = makeFakeIo()
+    io.orderEcho = body => ({
+      ...faithfulEcho(body),
+      addressTo: '0x4444444444444444444444444444444444444444'
+    })
+    const error = await expectError(fetchQuote(io.plugin, usdt0ToEth()))
+
+    assert.equal(error.name, 'SwapuzOrderMismatchError')
+    assert.lengthOf(io.log.orderBodies, 1)
+  })
+
+  it('accepts a payout address echoed in another case or with a scheme', async function () {
+    const io = makeFakeIo()
+    io.orderEcho = body => ({
+      ...faithfulEcho(body),
+      addressTo: `ethereum:${String(body.address).toLowerCase()}`
+    })
+    await fetchQuote(io.plugin, usdt0ToEth())
+
+    assert.lengthOf(io.log.orderBodies, 1)
+  })
+
+  it('accepts an order with no asset echo and logs it', async function () {
+    const io = makeFakeIo()
+    await fetchQuote(io.plugin, usdt0ToEth())
+
+    assert.lengthOf(io.log.orderBodies, 1)
+    assert.isTrue(io.log.warnings.some(line => line.includes('did not echo')))
+  })
+
+  it('only logs an order whose network labels differ', async function () {
+    const io = makeFakeIo()
+    io.orderEcho = body => ({
+      ...faithfulEcho(body),
+      addressFromNetwork: 'Optimism Mainnet'
+    })
+    await fetchQuote(io.plugin, usdt0ToEth())
+
+    assert.lengthOf(io.log.orderBodies, 1)
+    assert.isTrue(io.log.warnings.some(line => line.includes('names networks')))
   })
 
   it('follows a contract migration on the next refresh', async function () {

@@ -159,6 +159,28 @@ const makeSwapuzTickerMap = (
   return out
 }
 
+/**
+ * Swapuz created an order for a different asset or payout address than the
+ * one requested. Retrying in another rate mode cannot fix that, so the
+ * quote stops here.
+ */
+class SwapuzOrderMismatchError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'SwapuzOrderMismatchError'
+  }
+}
+
+/**
+ * Compare addresses the way Swapuz may echo them back: case aside, and with
+ * any URI scheme prefix (such as `bitcoincash:`) removed.
+ */
+const normalizeAddress = (address: string): string =>
+  address
+    .trim()
+    .toLowerCase()
+    .replace(/^[a-z]+:/, '')
+
 export function makeSwapuzPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
   const { io, log } = opts
   const { fetchCors = io.fetch } = io
@@ -330,11 +352,58 @@ export function makeSwapuzPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
 
       const {
         addressFrom,
+        addressTo,
+        addressFromNetwork,
+        addressToNetwork,
         finishPayment,
+        from,
+        to,
         amountResult,
         uid,
         memoFrom
       } = createOrderJson.result
+
+      // The order must be for the assets and payout address requested. A
+      // reply without the echo fields is still accepted.
+      const sameTicker = (echo: string | undefined, sent: string): boolean =>
+        echo == null || echo.toUpperCase() === sent.toUpperCase()
+      if (!sameTicker(from?.shortName, fromCurrencyCode)) {
+        throw new SwapuzOrderMismatchError(
+          `Swapuz order ${uid} is from ${String(
+            from?.shortName
+          )}, not ${fromCurrencyCode}`
+        )
+      }
+      if (!sameTicker(to?.shortName, toCurrencyCode)) {
+        throw new SwapuzOrderMismatchError(
+          `Swapuz order ${uid} is to ${String(
+            to?.shortName
+          )}, not ${toCurrencyCode}`
+        )
+      }
+      if (normalizeAddress(addressTo) !== normalizeAddress(toAddress)) {
+        throw new SwapuzOrderMismatchError(
+          `Swapuz order ${uid} pays out to a different address`
+        )
+      }
+      if (from == null || to == null) {
+        log.warn(`Swapuz: order ${uid} did not echo its assets`)
+      }
+
+      // Network labels are display names that Swapuz does not keep in step
+      // with the network codes, so a difference is only logged.
+      if (
+        !sameTicker(addressFromNetwork, fromMainnetCode) ||
+        !sameTicker(addressToNetwork, toMainnetCode)
+      ) {
+        log.warn(
+          `Swapuz: order ${uid} names networks ${String(
+            addressFromNetwork
+          )} -> ${String(
+            addressToNetwork
+          )}, requested ${fromMainnetCode} -> ${toMainnetCode}`
+        )
+      }
 
       const toNativeAmount = floor(
         denominationToNative(
@@ -402,7 +471,8 @@ export function makeSwapuzPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     // Try them all
     try {
       return await getQuote('fix')
-    } catch (e) {
+    } catch (e: unknown) {
+      if (e instanceof SwapuzOrderMismatchError) throw e
       try {
         return await getQuote('float')
       } catch (e2) {
@@ -567,28 +637,18 @@ export const parseSwapuzCatalog = (
 //   isActive: asBoolean
 // })
 
+const asOrderCoin = asObject({ shortName: asString })
+
 const asCreateOrder = asObject({
   uid: asString,
-  // from: asObject({
-  //   shortName: asString,
-  //   isMemo: asBoolean,
-  //   isDeposit: asBoolean,
-  //   isWithdraw: asBoolean,
-  //   network: asArray(asNetwork)
-  // }),
-  // to: asObject({
-  //   shortName: asString,
-  //   isMemo: asBoolean,
-  //   isDeposit: asBoolean,
-  //   isWithdraw: asBoolean,
-  //   network: asArray(asNetwork)
-  // }),
+  from: asMaybe(asOrderCoin),
+  to: asMaybe(asOrderCoin),
   amount: asNumber,
   amountResult: asNumber,
   addressFrom: asString,
   addressTo: asString,
-  // addressFromNetwork: asMaybe(asString),
-  // addressToNetwork: asString,
+  addressFromNetwork: asMaybe(asString),
+  addressToNetwork: asMaybe(asString),
   memoFrom: asMaybe(asString),
   // memoTo: asMaybe(asString),
   // createDate: asString,
