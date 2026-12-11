@@ -89,7 +89,7 @@ const asInitOptions = asObject({
 // The order status page is on the app host, keyed by a query parameter. The
 // marketing site has no order route.
 const orderUri = 'https://app.houdini.com/order-details?houdiniId='
-const HOUDINI_URI = 'https://api-partner.houdiniswap.com/v2/'
+export const HOUDINI_URI = 'https://api-partner.houdiniswap.com/v2/'
 
 // Houdini quotes/exchanges are keyed by an opaque token id, so destination
 // addresses pass straight through. Zcash is the lone exception: Houdini only
@@ -194,16 +194,16 @@ export const MAINNET_CODE_TRANSCRIPTION: CurrencyPluginIdSwapChainCodeMap = mapT
   houdiniMapping
 )
 
-const asHoudiniToken = asObject({
+export const asHoudiniToken = asObject({
   id: asString,
   address: asEither(asNull, asString)
 })
 
-const asHoudiniTokensResponse = asObject({
+export const asHoudiniTokensResponse = asObject({
   tokens: asArray(asUnknown)
 })
 
-const asHoudiniQuote = asObject({
+export const asHoudiniQuote = asObject({
   quoteId: asString,
   type: asString,
   amountOut: asNumber,
@@ -219,7 +219,7 @@ const asHoudiniQuote = asObject({
 
 type HoudiniQuote = ReturnType<typeof asHoudiniQuote>
 
-const asHoudiniQuotesResponse = asObject({
+export const asHoudiniQuotesResponse = asObject({
   quotes: asArray(asUnknown)
 })
 
@@ -274,7 +274,7 @@ interface HoudiniFailure {
  * that is not the envelope reports `endpoint` and the status; callers log
  * the raw text.
  */
-function readHoudiniFailure(
+export function readHoudiniFailure(
   endpoint: string,
   status: number,
   text: string
