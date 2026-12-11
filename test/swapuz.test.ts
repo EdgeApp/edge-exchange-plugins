@@ -3,6 +3,7 @@ import {
   EdgeCorePluginOptions,
   EdgeCurrencyWallet,
   EdgeSwapPlugin,
+  EdgeSwapQuote,
   EdgeSwapRequest,
   EdgeToken,
   EdgeTokenMap
@@ -18,6 +19,7 @@ import {
 } from './fakeSwapWallets'
 import cannedOrderReply from './swapuzFixtures/cannedOrderReply.json'
 import coinsUsdtEth from './swapuzFixtures/coinsUsdtEth.json'
+import recordedOrder from './swapuzFixtures/order.json'
 
 const OP_ADDRESS = '0x2B3c4D5e6F7a8B9c0D1e2F3a4B5c6D7e8F9a0B1c'
 const OSMO_ADDRESS = 'osmo1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq'
@@ -36,6 +38,7 @@ const USDT0_TOKEN_ID = USDT0_CONTRACT.slice(2)
 const LEGACY_OP_USDT_TOKEN_ID = LEGACY_OP_USDT_CONTRACT.slice(2)
 const ETH_USDT_TOKEN_ID = ETH_USDT_CONTRACT.slice(2)
 
+const ONE_MINUTE = 60 * 1000
 const TEN_MINUTES = 10 * 60 * 1000
 const ONE_HOUR = 60 * 60 * 1000
 
@@ -129,11 +132,11 @@ const makeOptimismWallet = (): EdgeCurrencyWallet =>
     ]
   })
 
-const makeEthWallet = (): EdgeCurrencyWallet =>
+const makeEthWallet = (address: string = ETH_ADDRESS): EdgeCurrencyWallet =>
   makeFakeWallet({
     pluginId: 'ethereum',
     currencyCode: 'ETH',
-    address: ETH_ADDRESS,
+    address,
     multiplier: '1000000000000000000',
     tokens: [
       {
@@ -207,12 +210,21 @@ type CatalogReply =
 interface FakeIoLog {
   uris: string[]
   orderBodies: Array<Record<string, unknown>>
+  warnings: string[]
+  infos: string[]
 }
 
 interface FakeIo {
   log: FakeIoLog
+  /** Error reply for a `/rate` call, given its query. By default it is ok. */
+  rateError: (query: URLSearchParams) => string | undefined
   /** Swap the `/coins` reply for the next fetch. */
   catalog: CatalogReply
+  /**
+   * Fields Swapuz echoes back on a created order, given the order request.
+   * By default the reply carries no echo of the assets, as older replies did.
+   */
+  orderEcho: (body: Record<string, unknown>) => Record<string, unknown>
   plugin: EdgeSwapPlugin
 }
 
@@ -227,8 +239,10 @@ const makeFakeIo = (
   catalog: CatalogReply = { kind: 'ok', coins: makeCatalog() }
 ): FakeIo => {
   const io: FakeIo = {
-    log: { uris: [], orderBodies: [] },
+    log: { uris: [], orderBodies: [], warnings: [], infos: [] },
     catalog,
+    rateError: () => undefined,
+    orderEcho: () => ({}),
     plugin: (undefined as unknown) as EdgeSwapPlugin
   }
 
@@ -254,6 +268,16 @@ const makeFakeIo = (
     }
 
     if (uri.includes('/rate/')) {
+      const message = io.rateError(new URLSearchParams(uri.split('?')[1]))
+      if (message != null) {
+        const text = JSON.stringify({ result: null, status: 400, message })
+        return {
+          ok: false,
+          status: 400,
+          json: async () => JSON.parse(text),
+          text: async () => text
+        }
+      }
       return ok({ result: { minAmount: 0.001 }, status: 200 })
     }
 
@@ -267,7 +291,8 @@ const makeFakeIo = (
         addressFrom: DEPOSIT_ADDRESS,
         addressTo: body.address,
         memoFrom: null,
-        finishPayment: '2099-01-01T00:00:00'
+        finishPayment: '2099-01-01T00:00:00',
+        ...io.orderEcho(body)
       },
       status: 200
     })
@@ -276,7 +301,16 @@ const makeFakeIo = (
   io.plugin = makeSwapuzPlugin(({
     io: { fetchCors },
     initOptions: { apiKey: 'test-key' },
-    log: { warn() {} }
+    log: Object.assign(
+      (...args: unknown[]) => {
+        io.log.infos.push(args.map(String).join(' '))
+      },
+      {
+        warn(...args: unknown[]) {
+          io.log.warnings.push(args.map(String).join(' '))
+        }
+      }
+    )
   } as unknown) as EdgeCorePluginOptions)
   return io
 }
@@ -591,6 +625,7 @@ describe('swapuz', function () {
 
     // The canned order body Swapuz answers `/coins` with when the request
     // carries the bare user agent `Mozilla/5.0`, addresses replaced.
+    clock += ONE_MINUTE
     io.catalog = { kind: 'body', body: cannedOrderReply }
     await fetchQuote(io.plugin, usdt0ToEth())
 
@@ -607,6 +642,260 @@ describe('swapuz', function () {
 
     assert.include(error.message, 'Swapuz is unavailable')
     assert.lengthOf(io.log.orderBodies, 1)
+    assert.isTrue(
+      io.log.warnings.some(line => line.includes('token quotes stopped'))
+    )
+  })
+
+  /** Run with every timer firing at once, so that a timeout costs no time. */
+  const withInstantTimers = async <T>(f: () => Promise<T>): Promise<T> => {
+    const realSetTimeout = globalThis.setTimeout
+    globalThis.setTimeout = ((callback: () => void) =>
+      realSetTimeout(callback, 0)) as typeof setTimeout
+    try {
+      return await f()
+    } finally {
+      globalThis.setTimeout = realSetTimeout
+    }
+  }
+
+  const coinsCalls = (log: FakeIoLog): string[] =>
+    log.uris.filter(uri => uri.endsWith('/coins'))
+
+  it('uses the last good catalog when a refresh hangs', async function () {
+    const io = makeFakeIo()
+    await fetchQuote(io.plugin, usdt0ToEth())
+
+    clock += TEN_MINUTES + 1
+    io.catalog = { kind: 'hang' }
+    await withInstantTimers(
+      async () => await fetchQuote(io.plugin, usdt0ToEth())
+    )
+    assert.lengthOf(io.log.orderBodies, 2)
+
+    // The next quote does not wait on the failing endpoint again.
+    await fetchQuote(io.plugin, usdt0ToEth())
+    assert.lengthOf(coinsCalls(io.log), 2)
+
+    // The hung request does not block a later refresh.
+    clock += ONE_MINUTE
+    io.catalog = { kind: 'ok', coins: makeCatalog() }
+    await fetchQuote(io.plugin, usdt0ToEth())
+    assert.lengthOf(coinsCalls(io.log), 3)
+  })
+
+  it('drops a catalog that passes an hour old while its refresh fails', async function () {
+    const io = makeFakeIo()
+    await fetchQuote(io.plugin, usdt0ToEth())
+
+    clock += ONE_HOUR - 1000
+    io.catalog = { kind: 'hang' }
+    const error = await withInstantTimers(async () => {
+      const quote = expectError(fetchQuote(io.plugin, usdt0ToEth()))
+      clock += 90 * 1000
+      return await quote
+    })
+    assert.include(error.message, 'Swapuz is unavailable')
+  })
+
+  it('shares one catalog request between overlapping quotes', async function () {
+    const io = makeFakeIo()
+    await Promise.all([
+      fetchQuote(io.plugin, usdt0ToEth()),
+      fetchQuote(io.plugin, usdt0ToEth())
+    ])
+    assert.lengthOf(coinsCalls(io.log), 1)
+    assert.lengthOf(io.log.orderBodies, 2)
+  })
+
+  it('logs a catalog outage once, with the reply, and once when it clears', async function () {
+    const io = makeFakeIo({ kind: 'status', status: 403 })
+    await expectError(fetchQuote(io.plugin, usdt0ToEth()))
+    await expectError(fetchQuote(io.plugin, usdt0ToEth()))
+    const outage = io.log.warnings.filter(line => line.includes('403'))
+    assert.lengthOf(outage, 1)
+    assert.include(outage[0], '{"error":"forbidden"}')
+
+    io.catalog = { kind: 'ok', coins: makeCatalog() }
+    await fetchQuote(io.plugin, usdt0ToEth())
+    assert.lengthOf(
+      io.log.infos.filter(line => line.includes('cleanly again')),
+      1
+    )
+  })
+
+  it('names the malformed coins it drops', async function () {
+    const io = makeFakeIo({
+      kind: 'ok',
+      coins: [
+        ...makeCatalog(),
+        { shortName: 'BAD', network: [{ shortName: null }] }
+      ]
+    })
+    await fetchQuote(io.plugin, usdt0ToEth())
+    assert.isTrue(
+      io.log.warnings.some(line => line.includes('1 malformed coins: BAD'))
+    )
+  })
+
+  it('counts one contract in two letter cases once', async function () {
+    const io = makeFakeIo({
+      kind: 'ok',
+      coins: makeCatalog([
+        { shortName: 'OPTIMISM', smartContract: USDT0_CONTRACT },
+        {
+          shortName: 'OPTIMISM',
+          smartContract: `0x${USDT0_CONTRACT.slice(2).toUpperCase()}`
+        }
+      ])
+    })
+    await fetchQuote(io.plugin, usdt0ToEth())
+    assert.lengthOf(io.log.orderBodies, 1)
+  })
+
+  /** Echo the order exactly as requested, the way a good order replies. */
+  const faithfulEcho = (
+    body: Record<string, unknown>
+  ): Record<string, unknown> => ({
+    from: { shortName: body.from },
+    to: { shortName: body.to },
+    addressFromNetwork: body.fromNetwork,
+    addressToNetwork: body.toNetwork
+  })
+
+  it('accepts an order that echoes the requested assets', async function () {
+    const io = makeFakeIo()
+    io.orderEcho = faithfulEcho
+    await fetchQuote(io.plugin, usdt0ToEth())
+
+    assert.lengthOf(io.log.orderBodies, 1)
+    assert.deepEqual(io.log.warnings, [])
+  })
+
+  // A live order for 150 USDT on OPTIMISM to USDT on ETH, as Swapuz created it.
+  const recordedOrderAddress = recordedOrder.result.addressTo
+
+  it('accepts the recorded order for the assets it names', async function () {
+    const io = makeFakeIo()
+    io.orderEcho = () => recordedOrder.result
+    const quote = await fetchQuote(
+      io.plugin,
+      makeRequest(
+        makeOptimismWallet(),
+        USDT0_TOKEN_ID,
+        makeEthWallet(recordedOrderAddress),
+        ETH_USDT_TOKEN_ID,
+        '150000000'
+      )
+    )
+
+    assert.equal((quote as EdgeSwapQuote).toNativeAmount, '142710000')
+    assert.deepEqual(io.log.warnings, [])
+  })
+
+  it('refuses the recorded order for a native ETH request', async function () {
+    const io = makeFakeIo()
+    io.orderEcho = () => recordedOrder.result
+    const error = await expectError(
+      fetchQuote(
+        io.plugin,
+        makeRequest(
+          makeOptimismWallet(),
+          USDT0_TOKEN_ID,
+          makeEthWallet(recordedOrderAddress),
+          null,
+          '150000000'
+        )
+      )
+    )
+
+    assert.equal(error.name, 'SwapuzOrderMismatchError')
+  })
+
+  it('refuses an order for another source asset without a float retry', async function () {
+    const io = makeFakeIo()
+    io.orderEcho = body => ({
+      ...faithfulEcho(body),
+      from: { shortName: 'USDC' }
+    })
+    const error = await expectError(fetchQuote(io.plugin, usdt0ToEth()))
+
+    assert.equal(error.name, 'SwapuzOrderMismatchError')
+    // The fixed-rate order is refused without trying a floating-rate one.
+    assert.lengthOf(io.log.orderBodies, 1)
+    assert.equal(io.log.orderBodies[0].mode, 'fix')
+  })
+
+  it('refuses an order for another destination asset', async function () {
+    const io = makeFakeIo()
+    io.orderEcho = body => ({ ...faithfulEcho(body), to: { shortName: 'BTC' } })
+    const error = await expectError(fetchQuote(io.plugin, usdt0ToEth()))
+
+    assert.equal(error.name, 'SwapuzOrderMismatchError')
+    assert.lengthOf(io.log.orderBodies, 1)
+  })
+
+  it('refuses an order that pays out to another address', async function () {
+    const io = makeFakeIo()
+    io.orderEcho = body => ({
+      ...faithfulEcho(body),
+      addressTo: '0x4444444444444444444444444444444444444444'
+    })
+    const error = await expectError(fetchQuote(io.plugin, usdt0ToEth()))
+
+    assert.equal(error.name, 'SwapuzOrderMismatchError')
+    assert.lengthOf(io.log.orderBodies, 1)
+  })
+
+  it('reports a wrong floating-rate order after the fixed rate fails', async function () {
+    const io = makeFakeIo()
+    io.rateError = query =>
+      query.get('mode') === 'fix' ? 'Rate not Available' : undefined
+    io.orderEcho = body => ({ ...faithfulEcho(body), to: { shortName: 'BTC' } })
+    const error = await expectError(fetchQuote(io.plugin, usdt0ToEth()))
+
+    assert.equal(error.name, 'SwapuzOrderMismatchError')
+    assert.equal(io.log.orderBodies[0].mode, 'float')
+  })
+
+  it('refuses an order for another deposit amount', async function () {
+    const io = makeFakeIo()
+    io.orderEcho = body => ({ ...faithfulEcho(body), amount: 149.5 })
+    const error = await expectError(fetchQuote(io.plugin, usdt0ToEth()))
+
+    assert.equal(error.name, 'SwapuzOrderMismatchError')
+    assert.lengthOf(io.log.orderBodies, 1)
+  })
+
+  it('accepts a payout address echoed in another case or with a scheme', async function () {
+    const io = makeFakeIo()
+    io.orderEcho = body => ({
+      ...faithfulEcho(body),
+      addressTo: `ethereum:${String(body.address).toLowerCase()}`
+    })
+    await fetchQuote(io.plugin, usdt0ToEth())
+
+    assert.lengthOf(io.log.orderBodies, 1)
+  })
+
+  it('accepts an order with no asset echo and logs it', async function () {
+    const io = makeFakeIo()
+    await fetchQuote(io.plugin, usdt0ToEth())
+
+    assert.lengthOf(io.log.orderBodies, 1)
+    assert.isTrue(io.log.warnings.some(line => line.includes('did not echo')))
+  })
+
+  it('only logs an order whose network labels differ', async function () {
+    const io = makeFakeIo()
+    io.orderEcho = body => ({
+      ...faithfulEcho(body),
+      addressFromNetwork: 'Optimism Mainnet'
+    })
+    await fetchQuote(io.plugin, usdt0ToEth())
+
+    assert.lengthOf(io.log.orderBodies, 1)
+    assert.isTrue(io.log.infos.some(line => line.includes('names networks')))
   })
 
   it('follows a contract migration on the next refresh', async function () {

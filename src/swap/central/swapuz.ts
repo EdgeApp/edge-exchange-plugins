@@ -8,6 +8,7 @@ import {
   asObject,
   asOptional,
   asString,
+  asUnknown,
   Cleaner
 } from 'cleaners'
 import {
@@ -27,6 +28,7 @@ import {
 import { swapuz as swapuzMapping } from '../../mappings/swapuz'
 import { div18 } from '../../util/biggystringplus'
 import {
+  AllCodes,
   ChainCodeTickerMap,
   checkInvalidTokenIds,
   checkWhitelistedMainnetCodes,
@@ -45,7 +47,8 @@ import {
   denominationToNative,
   getAddress,
   memoType,
-  nativeToDenomination
+  nativeToDenomination,
+  promiseWithTimeout
 } from '../../util/utils'
 import { EdgeSwapRequestPlugin } from '../types'
 
@@ -101,13 +104,15 @@ const ASSET_CACHE_MS = 10 * 60 * 1000
  */
 const MAX_CATALOG_AGE_MS = 60 * 60 * 1000
 
-/** The Swapuz coin and network codes a quote sends on the wire. */
-interface SwapuzCodes {
-  fromCurrencyCode: string
-  toCurrencyCode: string
-  fromMainnetCode: string
-  toMainnetCode: string
-}
+/** How long a token quote waits for `/coins` before using the last copy. */
+const COINS_TIMEOUT_MS = 5000
+
+/** How long the last good catalog is used before a failed refresh is retried. */
+const COINS_RETRY_MS = 60 * 1000
+
+/** Bounds on what one log line carries. */
+const MAX_LOGGED_REPLY = 200
+const MAX_LOGGED_NAMES = 10
 
 /**
  * Build the token map from the Swapuz coin catalog. Swapuz identifies an asset
@@ -122,8 +127,9 @@ const makeSwapuzTickerMap = (
 ): ChainCodeTickerMap => {
   const chainCodes = Object.values(MAINNET_CODE_TRANSCRIPTION)
 
-  // network -> ticker -> contracts
-  const contracts = new Map<string, Map<string, Set<string>>>()
+  // network -> ticker -> contracts, keyed so that one EVM contract written in
+  // two letter cases counts once. Other chains' addresses are case-sensitive.
+  const contracts = new Map<string, Map<string, Map<string, string>>>()
   for (const coin of coins) {
     for (const network of coin.network) {
       const contract = network.smartContract?.trim() ?? ''
@@ -132,9 +138,12 @@ const makeSwapuzTickerMap = (
       if (!chainCodes.includes(network.shortName)) continue
 
       const tickers =
-        contracts.get(network.shortName) ?? new Map<string, Set<string>>()
-      const tickerContracts = tickers.get(coin.shortName) ?? new Set<string>()
-      tickerContracts.add(contract)
+        contracts.get(network.shortName) ??
+        new Map<string, Map<string, string>>()
+      const tickerContracts =
+        tickers.get(coin.shortName) ?? new Map<string, string>()
+      const key = /^0x/i.test(contract) ? contract.toLowerCase() : contract
+      tickerContracts.set(key, contract)
       tickers.set(coin.shortName, tickerContracts)
       contracts.set(network.shortName, tickers)
     }
@@ -150,7 +159,7 @@ const makeSwapuzTickerMap = (
         )
         continue
       }
-      for (const contractAddress of tickerContracts) {
+      for (const contractAddress of tickerContracts.values()) {
         tokenCodes.push({ tokenCode, contractAddress })
       }
     }
@@ -158,6 +167,32 @@ const makeSwapuzTickerMap = (
   }
   return out
 }
+
+/**
+ * Swapuz created an order for a different asset, amount or payout address
+ * than the one requested. Retrying in another rate mode cannot fix that, so the
+ * quote stops here.
+ */
+class SwapuzOrderMismatchError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'SwapuzOrderMismatchError'
+  }
+}
+
+/**
+ * Compare addresses the way Swapuz may echo them back: case aside, and with
+ * any URI scheme prefix (such as `bitcoincash:`) removed.
+ */
+const normalizeAddress = (address: string): string =>
+  address
+    .trim()
+    .toLowerCase()
+    .replace(/^[a-z]+:/, '')
+
+/** True when Swapuz echoed what was sent, case aside, or echoed nothing. */
+const echoMatches = (echo: string | undefined, sent: string): boolean =>
+  echo == null || echo.toUpperCase() === sent.toUpperCase()
 
 export function makeSwapuzPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
   const { io, log } = opts
@@ -172,38 +207,83 @@ export function makeSwapuzPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
   // Per plugin instance, so a second instance (a test) starts empty.
   let chainCodeTickerMap: ChainCodeTickerMap = new Map()
   let lastUpdated = 0
+  let lastFailed = 0
 
-  async function fetchSupportedAssets(): Promise<void> {
-    const now = Date.now()
-    if (now - lastUpdated < ASSET_CACHE_MS) return
+  let refreshing: Promise<void> | undefined
+  let lastProblems = ''
 
+  const fetchCatalog = async (): Promise<unknown> => {
+    const response = await fetchCors(uri + 'coins', { headers })
+    if (!response.ok) {
+      const text = await response.text()
+      throw new Error(
+        `Swapuz coins returned error code ${response.status}: ${text.slice(
+          0,
+          MAX_LOGGED_REPLY
+        )}`
+      )
+    }
+    return await response.json()
+  }
+
+  const refreshCatalog = async (): Promise<void> => {
+    const started = Date.now()
+    const problems: string[] = []
     try {
-      const response = await fetchCors(uri + 'coins', { headers })
-      if (!response.ok) {
-        throw new Error(`Swapuz coins returned error code ${response.status}`)
-      }
-      const out = parseSwapuzCatalog(await response.json(), log)
+      // A reply that arrives after the timeout is discarded.
+      const json = await promiseWithTimeout(fetchCatalog(), COINS_TIMEOUT_MS)
+      const out = parseSwapuzCatalog(json, {
+        warn: (message: string) => problems.push(message)
+      })
 
       // Replace the catalog only with one that carries tokens. An outage
       // answering 200 with nothing usable keeps the last good catalog.
       if (out.size > 0) {
         chainCodeTickerMap = out
-        lastUpdated = now
-        return
+        lastUpdated = started
+      } else {
+        lastFailed = Date.now()
+        problems.push('Swapuz: coins returned no usable assets')
       }
-      log.warn('Swapuz: coins returned no usable assets')
     } catch (e: unknown) {
-      log.warn('Swapuz: Error updating supported assets', e)
+      lastFailed = Date.now()
+      problems.push(`Swapuz: Error updating supported assets: ${String(e)}`)
     }
 
-    if (now - lastUpdated > MAX_CATALOG_AGE_MS) {
+    if (Date.now() - lastUpdated > MAX_CATALOG_AGE_MS) {
       chainCodeTickerMap = new Map()
+      problems.push('Swapuz: token quotes stopped, no recent supported assets')
     }
+
+    // Log a problem when it starts, changes or clears, not on every refresh.
+    const summary = problems.join('\n')
+    if (summary === lastProblems) return
+    if (summary === '') log('Swapuz: supported assets updated cleanly again')
+    else log.warn(summary)
+    lastProblems = summary
+  }
+
+  /** Overlapping quotes share one refresh, so replies cannot land out of order. */
+  async function fetchSupportedAssets(): Promise<void> {
+    const now = Date.now()
+    if (now - lastUpdated < ASSET_CACHE_MS) return
+    if (
+      now - lastUpdated < MAX_CATALOG_AGE_MS &&
+      now - lastFailed < COINS_RETRY_MS
+    ) {
+      return
+    }
+    if (refreshing == null) {
+      refreshing = refreshCatalog().finally(() => {
+        refreshing = undefined
+      })
+    }
+    await refreshing
   }
 
   const fetchSwapQuoteInner = async (
     request: EdgeSwapRequestPlugin,
-    codes: SwapuzCodes
+    codes: AllCodes
   ): Promise<SwapOrder> => {
     const { fromWallet, toWallet } = request
 
@@ -330,11 +410,63 @@ export function makeSwapuzPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
 
       const {
         addressFrom,
+        addressTo,
+        addressFromNetwork,
+        addressToNetwork,
+        amount,
         finishPayment,
+        from,
+        to,
         amountResult,
         uid,
         memoFrom
       } = createOrderJson.result
+
+      // The order must be for the assets, amount and payout address requested. A
+      // reply without the echo fields is still accepted.
+      if (!echoMatches(from?.shortName, fromCurrencyCode)) {
+        throw new SwapuzOrderMismatchError(
+          `Swapuz order ${uid} is from ${String(
+            from?.shortName
+          )}, not ${fromCurrencyCode}`
+        )
+      }
+      if (!echoMatches(to?.shortName, toCurrencyCode)) {
+        throw new SwapuzOrderMismatchError(
+          `Swapuz order ${uid} is to ${String(
+            to?.shortName
+          )}, not ${toCurrencyCode}`
+        )
+      }
+      if (normalizeAddress(addressTo) !== normalizeAddress(toAddress)) {
+        throw new SwapuzOrderMismatchError(
+          `Swapuz order ${uid} pays out to a different address`
+        )
+      }
+      // Swapuz echoes the deposit amount exactly as sent.
+      if (amount !== orderBody.amount) {
+        throw new SwapuzOrderMismatchError(
+          `Swapuz order ${uid} is for ${amount} ${fromCurrencyCode}, not ${orderBody.amount}`
+        )
+      }
+      if (from == null || to == null) {
+        log.warn(`Swapuz: order ${uid} did not echo its assets`)
+      }
+
+      // Network labels are display names that Swapuz does not keep in step
+      // with the network codes, so a difference is only logged.
+      if (
+        !echoMatches(addressFromNetwork, fromMainnetCode) ||
+        !echoMatches(addressToNetwork, toMainnetCode)
+      ) {
+        log(
+          `Swapuz: order ${uid} names networks ${String(
+            addressFromNetwork
+          )} -> ${String(
+            addressToNetwork
+          )}, requested ${fromMainnetCode} -> ${toMainnetCode}`
+        )
+      }
 
       const toNativeAmount = floor(
         denominationToNative(
@@ -402,10 +534,14 @@ export function makeSwapuzPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     // Try them all
     try {
       return await getQuote('fix')
-    } catch (e) {
+    } catch (e: unknown) {
+      if (e instanceof SwapuzOrderMismatchError) throw e
       try {
         return await getQuote('float')
-      } catch (e2) {
+      } catch (e2: unknown) {
+        // Swapuz created the wrong order, which must not read as an ordinary
+        // failure of the fixed rate.
+        if (e2 instanceof SwapuzOrderMismatchError) throw e2
         // Should throw the fixed-rate error
         throw e
       }
@@ -447,7 +583,7 @@ export function makeSwapuzPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       const codes = await getChainAndTokenCodes(
         requestTop,
         swapInfo,
-        chainCodeTickerMap,
+        hasTokenLeg ? chainCodeTickerMap : new Map(),
         MAINNET_CODE_TRANSCRIPTION
       )
 
@@ -544,9 +680,12 @@ const asSwapuzCoin = asObject({
 
 type SwapuzCoin = ReturnType<typeof asSwapuzCoin>
 
+/** The part of a malformed coin row that names it in the log. */
+const asNamedCoin = asObject({ shortName: asString })
+
 // A malformed coin row drops that coin, not the whole catalog.
 const asSwapuzCoinsResponse = asObject({
-  result: asArray(asMaybe(asSwapuzCoin))
+  result: asArray(asUnknown)
 })
 
 /**
@@ -558,40 +697,35 @@ export const parseSwapuzCatalog = (
   log: Pick<EdgeLog, 'warn'>
 ): ChainCodeTickerMap => {
   const { result } = asSwapuzCoinsResponse(json)
-  const coins = result.filter((coin): coin is SwapuzCoin => coin !== undefined)
+  const coins: SwapuzCoin[] = []
+  const dropped: string[] = []
+  for (const row of result) {
+    const coin = asMaybe(asSwapuzCoin)(row)
+    if (coin != null) coins.push(coin)
+    else dropped.push(asMaybe(asNamedCoin)(row)?.shortName ?? 'unnamed')
+  }
+  if (dropped.length > 0) {
+    log.warn(
+      `Swapuz: dropped ${dropped.length} malformed coins: ${dropped
+        .slice(0, MAX_LOGGED_NAMES)
+        .join(', ')}`
+    )
+  }
   return makeSwapuzTickerMap(coins, log)
 }
 
-// const asNetwork = asObject({
-//   shortName: asString,
-//   isDeposit: asBoolean,
-//   isWithdraw: asBoolean,
-//   isMemo: asBoolean,
-//   isActive: asBoolean
-// })
+const asOrderCoin = asObject({ shortName: asString })
 
 const asCreateOrder = asObject({
   uid: asString,
-  // from: asObject({
-  //   shortName: asString,
-  //   isMemo: asBoolean,
-  //   isDeposit: asBoolean,
-  //   isWithdraw: asBoolean,
-  //   network: asArray(asNetwork)
-  // }),
-  // to: asObject({
-  //   shortName: asString,
-  //   isMemo: asBoolean,
-  //   isDeposit: asBoolean,
-  //   isWithdraw: asBoolean,
-  //   network: asArray(asNetwork)
-  // }),
+  from: asMaybe(asOrderCoin),
+  to: asMaybe(asOrderCoin),
   amount: asNumber,
   amountResult: asNumber,
   addressFrom: asString,
   addressTo: asString,
-  // addressFromNetwork: asMaybe(asString),
-  // addressToNetwork: asString,
+  addressFromNetwork: asMaybe(asString),
+  addressToNetwork: asMaybe(asString),
   memoFrom: asMaybe(asString),
   // memoTo: asMaybe(asString),
   // createDate: asString,

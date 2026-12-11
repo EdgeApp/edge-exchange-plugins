@@ -322,7 +322,7 @@ export const customFeeCache = {
   }
 }
 
-interface AllCodes {
+export interface AllCodes {
   fromMainnetCode: string
   toMainnetCode: string
   fromCurrencyCode: string
