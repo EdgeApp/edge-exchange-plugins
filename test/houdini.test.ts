@@ -569,6 +569,23 @@ const PRICE_QUOTES_NOT_RETRIEVED: unknown = JSON.parse(
 ).body
 
 /**
+ * The amount Houdini echoed for a wei-precise send of 0.021056825373598826
+ * ETH, captured live from `GET /v2/quotes`. The wire reads
+ * 0.021056825373598827: the request, round-tripped through a double.
+ */
+const WEI_PRECISE_ECHO: number = JSON.parse(
+  fs.readFileSync(
+    path.join(
+      __dirname,
+      'houdiniReplies',
+      'quotes-200-wei-precise-amount-echo.json'
+    ),
+    'utf8'
+  )
+).body.quotes.find((quote: { type: string }) => quote.type === 'private')
+  .amountIn
+
+/**
  * Houdini's 429 once a key's daily quote budget is spent, captured live from
  * `GET /v2/quotes`. `retryAfter` is the rest of the day.
  */
@@ -1849,6 +1866,21 @@ describe('houdini offline behaviors', function () {
       error = caught
     }
     expect(String(error)).contains('above the requested amount')
+  })
+
+  it('spends the requested amount when the deposit echoes it as a double', async function () {
+    // A max swap sends a wei-precise amount, and Houdini echoes it back as a
+    // double. The live echo reads one wei high (0.021056825373598827 for
+    // 0.021056825373598826), which is still the amount the request sent.
+    const requested = '21056825373598826'
+    const run = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [{ ...privateQuote, min: 0.01, max: 1000 }],
+      orderOverrides: { inAmount: WEI_PRECISE_ECHO }
+    })
+
+    const quote = await quoteSonicToStellar(run, { nativeAmount: requested })
+    expect(quote.fromNativeAmount).equals(requested)
   })
 
   it('accepts a numeric deposit tag and ignores a blank one', async function () {

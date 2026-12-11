@@ -6,6 +6,7 @@
 - fixed: (Houdini) Try the next route when one route fails to create an order
 - fixed: (Houdini) Show Houdini's error reason instead of a request URL or raw reply
 - fixed: (Houdini) Fail at once when the daily quote limit is spent
+- fixed: (Houdini) Max swaps no longer fail with "deposit amount above the requested amount"
 
 ## 2.64.0 (2026-11-19)
 
