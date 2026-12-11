@@ -1363,6 +1363,16 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       : nativeToDenomination(fromWallet, nativeAmount, request.fromTokenId)
 
     /**
+     * True when an order's amount is the very double this request sent, which
+     * makes it the requested amount. Houdini handles amounts as doubles, and a
+     * wei-precise send amount (a max swap's balance less fees) does not survive
+     * the trip: about a third of 18-decimal amounts read back a wei or more
+     * high.
+     */
+    const echoesRequestAmount = (amount: string | number): boolean =>
+      !reverseQuote && Number(amount) === Number(exchangeAmount)
+
+    /**
      * The limit error for a max amount that the network fee took below every
      * exchange route the sizing pass found, when that is what happened.
      */
@@ -1518,13 +1528,8 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       .sort((a, b) => {
         if (a.type !== b.type) return routeRank(a.type) - routeRank(b.type)
         if (reverseQuote) {
-          // A route that priced no send amount sorts last: there is nothing to
-          // rank it by, and the order call would have no amount to bound.
-          if (a.amountIn == null || b.amountIn == null) {
-            return a.amountIn == null ? (b.amountIn == null ? 0 : 1) : -1
-          }
-          const aIn = floatToDecimalString(a.amountIn)
-          const bIn = floatToDecimalString(b.amountIn)
+          const aIn = floatToDecimalString(a.amountIn ?? 0)
+          const bIn = floatToDecimalString(b.amountIn ?? 0)
           return lt(aIn, bIn) ? -1 : gt(aIn, bIn) ? 1 : 0
         }
         const aOut = floatToDecimalString(a.amountOut)
@@ -1548,27 +1553,42 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       throw belowSizedMinimum() ?? new SwapCurrencyError(swapInfo, request)
     }
 
+    // The send amount a receive-priced route quotes is what bounds the deposit
+    // its order asks for, so a route that quotes none is not taken. Its limits
+    // still count when no route accepts the amount.
+    const pricedQuotes = candidateQuotes.filter(
+      quote => !reverseQuote || quote.amountIn != null
+    )
+    if (pricedQuotes.length < candidateQuotes.length) {
+      log(
+        `Houdini skipped ${candidateQuotes.length - pricedQuotes.length} of ${
+          candidateQuotes.length
+        } routes that quote no send amount`
+      )
+    }
+
+    // The most permissive bound across the candidates, picked with biggystring
+    // on the expanded decimal strings, not `Math.min`/`Math.max` over the JSON
+    // floats.
+    const widest = (
+      pick: (candidate: HoudiniQuote) => number | undefined,
+      wider: (a: string, b: string) => boolean
+    ): string | undefined =>
+      candidateQuotes
+        .map(pick)
+        .filter((value): value is number => value != null)
+        .map(floatToDecimalString)
+        .reduce<string | undefined>(
+          (best, value) => (best == null || wider(value, best) ? value : best),
+          undefined
+        )
+
     // Keep the routes that actually accept this amount, rather than
     // rejecting the swap when only the top route is out of range.
-    const inRangeQuotes = candidateQuotes.filter(isWithinLimits)
+    const inRangeQuotes = pricedQuotes.filter(isWithinLimits)
     if (inRangeQuotes.length === 0) {
       // No route accepts the amount. Surface the most permissive limit, in
-      // the units (and direction) of the side the caller fixed. The widest
-      // bound is picked with biggystring on the expanded decimal strings, not
-      // `Math.min`/`Math.max` over the JSON floats.
-      const widest = (
-        pick: (candidate: HoudiniQuote) => number | undefined,
-        wider: (a: string, b: string) => boolean
-      ): string | undefined =>
-        candidateQuotes
-          .map(pick)
-          .filter((value): value is number => value != null)
-          .map(floatToDecimalString)
-          .reduce<string | undefined>(
-            (best, value) =>
-              best == null || wider(value, best) ? value : best,
-            undefined
-          )
+      // the units (and direction) of the side the caller fixed.
       const smallestMin = widest(
         candidate => (reverseQuote ? candidate.minOut : candidate.min),
         lt
@@ -1608,9 +1628,9 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       // actually imposes.
       if (reverseQuote) {
         const bestIn =
-          candidateQuotes[0].amountIn == null
+          pricedQuotes[0]?.amountIn == null
             ? undefined
-            : floatToDecimalString(candidateQuotes[0].amountIn)
+            : floatToDecimalString(pricedQuotes[0].amountIn)
         const smallestFromMin = widest(candidate => candidate.min, lt)
         const largestFromMax = widest(candidate => candidate.max, gt)
         if (
@@ -1731,13 +1751,10 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       // anything is signed, and an entered amount is the way through.
       const best = inRangeQuotes[0]
       sizing.routeType = best.type
-      for (const { min, type } of candidateQuotes) {
-        if (type === 'dex' || min == null) continue
-        const decimalMin = floatToDecimalString(min)
-        if (sizing.smallestMin == null || lt(decimalMin, sizing.smallestMin)) {
-          sizing.smallestMin = decimalMin
-        }
-      }
+      sizing.smallestMin = widest(
+        candidate => (candidate.type === 'dex' ? undefined : candidate.min),
+        lt
+      )
       return makeHoudiniOrder(
         {
           houdiniId: '',
@@ -1840,13 +1857,16 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     ): SwapOrder {
       // Both amounts round DOWN: the deposit so it never exceeds what the user
       // asked to send, and the receive amount so the figure shown is never
-      // larger than what actually arrives.
-      const fromNativeAmount = floatToNativeAmount(
-        fromWallet,
-        order.inAmount,
-        request.fromTokenId,
-        'down'
-      )
+      // larger than what actually arrives. An echo of the request spends
+      // exactly the requested amount.
+      const fromNativeAmount = echoesRequestAmount(order.inAmount)
+        ? request.nativeAmount
+        : floatToNativeAmount(
+            fromWallet,
+            order.inAmount,
+            request.fromTokenId,
+            'down'
+          )
       const toNativeAmount = floatToNativeAmount(
         toWallet,
         order.outAmount,
@@ -1867,13 +1887,33 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       // creation anyway. The ceiling alone is often no bound at all (routes
       // publish `max: 9007199254740991`), so the quoted amount is what catches
       // an order that disagrees with its own quote.
+      //
+      // An order for less than a `from` request was priced on something else,
+      // and the user would send less than they entered.
+      //
+      // The sizing pass signs nothing, and its amount is replaced by what the
+      // wallet can spend, so neither check applies to it.
       const requestedBound =
         request.quoteFor === 'from'
           ? request.nativeAmount
           : reverseDepositBound(usedQuote)
-      if (requestedBound != null && gt(fromNativeAmount, requestedBound)) {
+      if (
+        !isProbe &&
+        requestedBound != null &&
+        gt(fromNativeAmount, requestedBound)
+      ) {
         throw amountMismatch(
           'Houdini returned a deposit amount above the requested amount',
+          order.houdiniId
+        )
+      }
+      if (
+        !isProbe &&
+        request.quoteFor === 'from' &&
+        lt(fromNativeAmount, request.nativeAmount)
+      ) {
+        throw amountMismatch(
+          'Houdini returned a deposit amount below the requested amount',
           order.houdiniId
         )
       }
@@ -1939,8 +1979,9 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     /**
      * The most a reverse quote's order may ask the user to send: the smaller
      * of the route's quoted send amount, plus `REVERSE_DEPOSIT_ALLOWANCE` for
-     * the provider's own rounding, and the route's from-side ceiling. Either
-     * half the route does not publish drops out; neither leaves no bound.
+     * the provider's own rounding, and the route's from-side ceiling. A route
+     * that quotes no send amount is never a candidate, so only the ceiling can
+     * be missing.
      */
     function reverseDepositBound(quote: HoudiniQuote): string | undefined {
       const bounds: string[] = []
@@ -2029,13 +2070,31 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     ): HoudiniOrder {
       const { to, data, value: fromNativeAmount } = call
 
-      // TRUST BOUNDARY, as for a deposit: the value is signed below, so it may
-      // not exceed what the user asked to send. A dex route is taken on a
+      // TRUST BOUNDARY, as for a deposit: the value is signed below, so it has
+      // to match what the user asked to send. A dex route is taken on a
       // send-priced request only, so the request's own amount is the bound.
-      if (gt(fromNativeAmount, request.nativeAmount)) {
+      //
+      // A value that echoes the request is signed as given, even a wei off,
+      // since the calldata carries the same figure and the call can fail on
+      // any other.
+      const echoesRequest = echoesRequestAmount(
+        nativeToDenomination(fromWallet, fromNativeAmount, null)
+      )
+      if (!echoesRequest && gt(fromNativeAmount, request.nativeAmount)) {
         throw amountMismatch(
           'Houdini returned a transaction value above the requested amount',
           dexOrder.houdiniId
+        )
+      }
+      if (!echoesRequest && lt(fromNativeAmount, request.nativeAmount)) {
+        throw amountMismatch(
+          'Houdini returned a transaction value below the requested amount',
+          dexOrder.houdiniId
+        )
+      }
+      if (dexOrder.outAmount == null) {
+        log(
+          `Houdini dex order ${dexOrder.houdiniId} states no receive amount, showing the quoted ${candidate.amountOut}`
         )
       }
       const toNativeAmount = floatToNativeAmount(

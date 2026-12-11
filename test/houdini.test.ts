@@ -18,6 +18,7 @@
 import { expect } from 'chai'
 import { makeConfig } from 'cleaner-config'
 import {
+  asArray,
   asJSON,
   asNumber,
   asObject,
@@ -629,6 +630,18 @@ const PRICE_QUOTES_NOT_RETRIEVED = readCapturedReply(
   'exchanges-503-price-quotes-not-retrieved.json',
   asObject({ code: asString, message: asString }).withRest
 ).body
+
+/**
+ * The amount Houdini echoed for a wei-precise send of 0.021056825373598826
+ * ETH, captured live from `GET /v2/quotes`. The wire reads
+ * 0.021056825373598827: the request, round-tripped through a double.
+ */
+const WEI_PRECISE_ECHO = readCapturedReply(
+  'quotes-200-wei-precise-amount-echo.json',
+  asObject({
+    quotes: asArray(asObject({ type: asString, amountIn: asNumber }))
+  })
+).body.quotes.find(quote => quote.type === 'private')?.amountIn
 
 /**
  * Houdini's 429 once a key's daily quote budget is spent, captured live from
@@ -1425,6 +1438,23 @@ describe('houdini offline behaviors', function () {
     expect(run.confirmBodies.length).equals(2)
   })
 
+  it('logs a dropped dex confirmation once, with its cause', async function () {
+    const run = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [dexQuote],
+      noAutobot: true,
+      confirmStatuses: [TRANSPORT_FAILURE]
+    })
+    const quote = await quoteSonicToStellar(run)
+
+    await quote.approve()
+    expect(run.confirmBodies.length).equals(3)
+    expect(run.warnings.length).equals(0)
+    expect(run.errors.length).equals(1)
+    expect(run.errors[0]).contains('attempt 3 of 3')
+    expect(run.errors[0]).contains('Native fetch')
+  })
+
   it('reports a dropped quote request without the request URL', async function () {
     // On Android a request that never got an answer rejects with
     // "Native fetch: <url>", which is meaningless to the user.
@@ -1745,13 +1775,33 @@ describe('houdini offline behaviors', function () {
     const run = makeScriptedPlugin({
       nativeAddress: '',
       quotes: [dexQuote],
-      dexMetadata: { value: '1300000000000000000001' }
+      dexMetadata: { value: '1300000000001000000000' }
     })
     let error: unknown
     await quoteSonicToStellar(run).catch((caught: unknown) => {
       error = caught
     })
     expect(String(error)).contains('above the requested amount')
+  })
+
+  it('refuses a dex transaction value below the requested amount', async function () {
+    for (const value of [
+      '650000000000000000000',
+      '1299990000000000000000',
+      '0',
+      0
+    ]) {
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: [dexQuote],
+        dexMetadata: { value }
+      })
+      const error = await quoteSonicToStellar(run).then(
+        () => undefined,
+        (error: unknown) => error
+      )
+      expect(String(error)).contains('below the requested amount')
+    }
   })
 
   it('declines a dex route whose call is blank or malformed', async function () {
@@ -1813,6 +1863,52 @@ describe('houdini offline behaviors', function () {
     })
     const quote = await quoteSonicToStellar(run)
     expect(quote.fromNativeAmount).equals(SONIC_NATIVE_AMOUNT)
+  })
+
+  it('signs a dex value that reads one wei high', async function () {
+    // Captured live: an order for 21056825373598826 wei came back with a value
+    // of 21056825373598827, the same amount through a double, and the calldata
+    // carries that figure too.
+    const run = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [dexQuote],
+      dexMetadata: { value: '21056825373598827' }
+    })
+    const quote = await quoteSonicToStellar(run, {
+      nativeAmount: '21056825373598826'
+    })
+    expect(quote.fromNativeAmount).equals('21056825373598827')
+  })
+
+  it('takes the next route when an order asks for the wrong amount', async function () {
+    const run = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [
+        { ...privateQuote, amountIn: 2600 },
+        { ...privateQuote, quoteId: 'q-private-2', amountOut: 140 }
+      ]
+    })
+    const quote = await quoteSonicToStellar(run)
+    expect(quote.fromNativeAmount).equals(SONIC_NATIVE_AMOUNT)
+    expect(run.orderBodies.length).equals(2)
+    expect(run.warnings.join(' ')).contains('with order order-q-private')
+  })
+
+  it('refuses a deposit amount below the request', async function () {
+    // The user asked to send 1300 S, so an order for less, however little, was
+    // priced on something else.
+    for (const inAmount of [650, 1299.99]) {
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: [privateQuote],
+        orderOverrides: { inAmount }
+      })
+      const error = await quoteSonicToStellar(run).then(
+        () => undefined,
+        (error: unknown) => error
+      )
+      expect(String(error)).contains('below the requested amount')
+    }
   })
 
   it('allows a private same-asset swap, which is this provider main flow', async function () {
@@ -2290,6 +2386,29 @@ describe('houdini offline behaviors', function () {
     expect(error).contains('SwapCurrencyError')
   })
 
+  it('sizes a max swap whose quote restates the balance a little high', async function () {
+    // The sizing pass signs nothing, so the deposit bound has nothing to
+    // protect there. The order itself is still held to the request.
+    const run = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [{ ...privateQuote, amountIn: 1300.01 }],
+      orderOverrides: { inAmount: 1300 }
+    })
+    const quote = await quoteSonicToStellar(run, { quoteFor: 'max' })
+    expect(quote.fromNativeAmount).equals(SONIC_NATIVE_AMOUNT)
+
+    const inflated = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [privateQuote],
+      orderOverrides: { inAmount: 1300.01 }
+    })
+    const error = await quoteSonicToStellar(inflated, { quoteFor: 'max' }).then(
+      () => 'no error',
+      (error: unknown) => String(error)
+    )
+    expect(error).contains('above the requested amount')
+  })
+
   it('refuses an order whose deposit amount exceeds the request', async function () {
     // TRUST BOUNDARY: `inAmount` comes back from the provider and becomes a
     // signed spend, so a response asking for more of the source asset than the
@@ -2307,6 +2426,21 @@ describe('houdini offline behaviors', function () {
       error = caught
     }
     expect(String(error)).contains('above the requested amount')
+  })
+
+  it('spends the requested amount when the deposit echoes it as a double', async function () {
+    // A max swap sends a wei-precise amount, and Houdini echoes it back as a
+    // double. The live echo reads one wei high (0.021056825373598827 for
+    // 0.021056825373598826), which is still the amount the request sent.
+    const requested = '21056825373598826'
+    const run = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [{ ...privateQuote, min: 0.01, max: 1000 }],
+      orderOverrides: { inAmount: WEI_PRECISE_ECHO }
+    })
+
+    const quote = await quoteSonicToStellar(run, { nativeAmount: requested })
+    expect(quote.fromNativeAmount).equals(requested)
   })
 
   it('accepts a numeric deposit tag and ignores a blank one', async function () {
@@ -2961,6 +3095,78 @@ describe('houdini offline behaviors', function () {
       })
       await quoteSonicToStellar(dexOnly, { quoteFor: 'max' })
       expect(createdQuoteIds(dexOnly)).deep.equals(['q-dex'])
+    })
+
+    it('blames gas for a skipped dex route only when gas ruled it out', async function () {
+      for (const [overrides, logged] of [
+        [{ quoteFor: 'max' }, true],
+        [{ quoteFor: 'max', privacy: 'required' }, false]
+      ] as Array<[Partial<EdgeSwapRequest>, boolean]>) {
+        const run = makeScriptedPlugin({
+          nativeAddress: '',
+          quotes: [privateQuote, dexQuote]
+        })
+        await quoteSonicToStellar(run, overrides)
+        expect(run.infos.join(' ').includes('skips dex routes')).equals(logged)
+      }
+    })
+
+    it('takes no receive-priced route that quotes no send amount', async function () {
+      // The quoted send amount is the only check on the deposit an order asks
+      // for, so the order would be signed for whatever Houdini returned.
+      const { amountIn, ...unpricedQuote } = privateQuote
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: [
+          { ...unpricedQuote, quoteId: 'q-unpriced' },
+          { ...standardQuote, amountIn: 100 }
+        ]
+      })
+      await quoteSonicToStellar(run, {
+        quoteFor: 'to',
+        nativeAmount: '1000000000'
+      })
+      expect(createdQuoteIds(run)).deep.equals(['q-standard'])
+      expect(run.infos.join(' ')).contains(
+        'skipped 1 of 2 routes that quote no send amount'
+      )
+    })
+
+    it('names the limit of a receive-priced route that quotes no send amount', async function () {
+      const { amountIn, ...unpricedQuote } = privateQuote
+      for (const [limits, name, bound, native] of [
+        [{ minOut: 200 }, 'SwapBelowLimitError', 'nativeMin', '2000000000'],
+        [{ maxOut: 50 }, 'SwapAboveLimitError', 'nativeMax', '500000000']
+      ] as Array<[Partial<ScriptedQuote>, string, string, string]>) {
+        const run = makeScriptedPlugin({
+          nativeAddress: '',
+          quotes: [{ ...unpricedQuote, ...limits }]
+        })
+        const error = await quoteSonicToStellar(run, {
+          quoteFor: 'to',
+          nativeAmount: '1000000000' // 100 XLM
+        }).then(
+          () => undefined,
+          (error: unknown) => error as { [key: string]: unknown }
+        )
+        expect(error?.name).equals(name)
+        expect(error?.[bound]).equals(native)
+        expect(error?.direction).equals('to')
+        expect(run.orderBodies.length).equals(0)
+      }
+    })
+
+    it('says in the log when a dex order states no receive amount', async function () {
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: [dexQuote],
+        dexOmitsOutAmount: true
+      })
+      const quote = await quoteSonicToStellar(run)
+      expect(quote.toNativeAmount).equals('1700000000')
+      expect(run.infos.join(' ')).contains(
+        'order-q-dex states no receive amount'
+      )
     })
 
     it('keeps a max swap off dex routes when the exchange route drops out', async function () {

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- fixed: (Houdini) Try the next route when one route fails to create an order
+- fixed: (Houdini) Show Houdini's error reason instead of a request URL or raw reply
+- fixed: (Houdini) Fail at once when the daily quote limit is spent
+- fixed: (Houdini) Max swaps no longer fail with "deposit amount above the requested amount"
+- fixed: (Houdini) Show the minimum amount when the network fee takes a max swap under it
+
 ## 2.65.2 (2026-12-29)
 
 - fixed: (Swapuz) Legacy Optimism USDT no longer quotes as the USDT0 that Swapuz lists under the same ticker
@@ -26,9 +32,6 @@
 ## 2.64.1 (2026-12-16)
 
 - changed: (Godex) Send affiliate_id on the /info and /info-revert rate requests, as /transaction already does
-- fixed: (Houdini) Try the next route when one route fails to create an order
-- fixed: (Houdini) Show Houdini's error reason instead of a request URL or raw reply
-- fixed: (Houdini) Fail at once when the daily quote limit is spent
 
 ## 2.64.0 (2026-11-19)
 
