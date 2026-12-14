@@ -2,5 +2,5 @@
 /coverage/
 /dist/
 /lib/
-# Typed by @mason/types, which is not on npm:
-/Masonfile.*
+# Outside tsconfig, since @types/node 16 does not type node:test's afterEach:
+/Masonfile.test.ts
