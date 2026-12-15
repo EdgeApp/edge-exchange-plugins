@@ -580,26 +580,29 @@ export async function packUpload(
       new Date()
     )
   })
-  if (head.status === 200) {
-    // Never overwrite a name: record what is already served under it.
-    ctx.log.info(`${build.name} is already in the Space; not uploading`)
-    const got = await http(url)
-    if (got.status !== 200) throw new Error(`GET ${url} answered ${got.status}`)
-    sha512 = integrity(new Uint8Array(await got.arrayBuffer()))
-  } else if (head.status === 404) {
+  if (head.status === 404) {
     const headers = signedRequest(key, 'PUT', build.name, data, new Date())
     const put = await http(`${origin}/${build.name}`, {
       method: 'PUT',
       headers,
       body: data
     })
-    if (put.status !== 200) {
+    if (put.status === 200) {
+      uploaded = true
+      ctx.log.info(`uploaded ${url}`)
+    } else if (put.status !== 412 && put.status !== 409) {
       throw new Error(`upload of ${build.name} answered ${put.status}`)
     }
-    uploaded = true
-    ctx.log.info(`uploaded ${url}`)
-  } else {
+  } else if (head.status !== 200) {
     throw new Error(`HEAD ${build.name} answered ${head.status}`)
+  }
+
+  if (!uploaded) {
+    // Never overwrite a name: record what is already served under it.
+    ctx.log.info(`${build.name} is already in the Space; not uploading`)
+    const got = await http(url)
+    if (got.status !== 200) throw new Error(`GET ${url} answered ${got.status}`)
+    sha512 = integrity(new Uint8Array(await got.arrayBuffer()))
   }
 
   const pack: PackJson = {
@@ -666,7 +669,7 @@ export function spaceKey(text: string): SpaceKey {
 
 /**
  * The headers of a request for one object, signed with AWS SigV4. A PUT
- * stores it world-readable.
+ * stores it world-readable and refuses to overwrite an existing object.
  */
 export function signedRequest(
   key: SpaceKey,
@@ -684,6 +687,7 @@ export function signedRequest(
     // Set explicitly: a .tgz stored with a guessed Content-Encoding: gzip is
     // gunzipped in transit by the CDN, and npm then rejects it.
     headers['content-type'] = 'application/octet-stream'
+    headers['if-none-match'] = '*'
     headers['x-amz-acl'] = 'public-read'
   }
   // host is signed, and fetch sends it from the URL.
