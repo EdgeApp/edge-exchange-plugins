@@ -11,6 +11,7 @@ import { describe, it } from 'mocha'
 import {
   asIncludedSteps,
   checkLifiRoute,
+  formatLifiRoute,
   LifiRouteCheck,
   LifiStep,
   makeLifiPlugin
@@ -424,6 +425,32 @@ describe('lifi checkLifiRoute', function () {
   })
 })
 
+describe('lifi formatLifiRoute', function () {
+  const chainNames = { 1: 'Ethereum', 8453: 'Base' }
+
+  it('names each step and chain, without the fee', function () {
+    assert.equal(
+      formatLifiRoute(
+        asIncludedSteps(quotes['usdcbase-unieth'].includedSteps),
+        chainNames
+      ),
+      'Route: USDC (Base) → [Polymer (Fast)] → USDC (Ethereum) → [Smart Deposits] → UNI (Ethereum)'
+    )
+  })
+
+  it('names a chain it has no name for by its id', function () {
+    assert.equal(
+      formatLifiRoute(asIncludedSteps(routes['0x9118b72e']), chainNames),
+      'Route: ETH (Ethereum) → [Symbiosis] → HYPE (chain 999)'
+    )
+  })
+
+  it('returns undefined for a route with only a fee', function () {
+    const steps = asIncludedSteps(routes['0x9118b72e']).slice(0, 1)
+    assert.isUndefined(formatLifiRoute(steps, chainNames))
+  })
+})
+
 describe('lifi fetchSwapQuote route check', function () {
   interface Reply {
     status?: number
@@ -522,6 +549,42 @@ describe('lifi fetchSwapQuote route check', function () {
 
   const ETH_AMOUNT = '200000000000000000'
 
+  it('notes the route and the fallback on the transaction', async function () {
+    const { quoteUrls, fetchQuote, signed } = makeHarness(
+      [{ json: quotes['usdcbase-unieth'] }],
+      base,
+      BASE_USDC,
+      ethereum,
+      ETH_UNI
+    )
+    const quote = await fetchQuote('500000000')
+    assert.equal(quoteUrls.length, 1)
+    assert.notInclude(quoteUrls[0], 'denyBridges')
+
+    await quote.approve()
+    assert.equal(
+      signed[signed.length - 1].metadata?.notes,
+      'Route: USDC (Base) → [Polymer (Fast)] → USDC (Ethereum) → [Smart Deposits] → UNI (Ethereum)\n' +
+        'If the swap on Ethereum fails, you receive USDC on Ethereum.'
+    )
+  })
+
+  it('notes only the route when no swap follows the bridge', async function () {
+    const { fetchQuote, signed } = makeHarness(
+      [{ json: quotes['eth-arb-eth'] }],
+      ethereum,
+      null,
+      arbitrum,
+      null
+    )
+    const quote = await fetchQuote('100000000000000000')
+    await quote.approve()
+    assert.equal(
+      signed[signed.length - 1].metadata?.notes,
+      'Route: ETH (Ethereum) → [Arbitrum Bridge] → ETH (Arbitrum One)'
+    )
+  })
+
   it('retries without a rejected Symbiosis bridge', async function () {
     const { quoteUrls, fetchQuote } = makeHarness(
       [
@@ -617,17 +680,47 @@ describe('lifi fetchSwapQuote route check', function () {
     const json = copy(quotes['usdcbase-unieth'])
     json.action.fromChainId = 1
     json.action.fromToken.address = `0x${ETH_USDC}`
-    const { fetchQuote, warnings } = makeHarness(
-      [{ json: { ...json, includedSteps: [{ type: 'swap' }] } }],
+    const includedSteps = [
+      { tool: 'feeCollection', toolDetails: { name: 'Integrator Fee' } },
+      { tool: 'sushiswap', toolDetails: { name: 'SushiSwap' } },
+      { type: 'swap' }
+    ]
+    const { fetchQuote, signed, warnings } = makeHarness(
+      [{ json: { ...json, includedSteps } }],
       ethereum,
       ETH_USDC,
       ethereum,
       ETH_UNI
     )
-    await fetchQuote('500000000')
+    const quote = await fetchQuote('500000000')
+    await quote.approve()
+    assert.equal(
+      signed[signed.length - 1].metadata?.notes,
+      'Route: [SushiSwap]'
+    )
     assert.isTrue(
       warnings.some(warning => warning.includes(`${json.id} has steps`))
     )
+  })
+
+  it('leaves the note out when no unreadable step has a name', async function () {
+    const json = copy(quotes['usdcbase-unieth'])
+    json.action.fromChainId = 1
+    json.action.fromToken.address = `0x${ETH_USDC}`
+    const includedSteps = [
+      { tool: 'feeCollection', toolDetails: { name: 'Integrator Fee' } },
+      { type: 'swap' }
+    ]
+    const { fetchQuote, signed } = makeHarness(
+      [{ json: { ...json, includedSteps } }],
+      ethereum,
+      ETH_USDC,
+      ethereum,
+      ETH_UNI
+    )
+    const quote = await fetchQuote('500000000')
+    await quote.approve()
+    assert.isUndefined(signed[signed.length - 1].metadata?.notes)
   })
 
   it('surfaces an outage on the retry', async function () {

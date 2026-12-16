@@ -1,6 +1,7 @@
 import { add, div, gt, lt, mul, round } from 'biggystring'
 import {
   asArray,
+  asMaybe,
   asNumber,
   asObject,
   asOptional,
@@ -342,6 +343,14 @@ export const asV1Quote = asObject({
 })
 export const asIncludedSteps = asArray(asIncludedStep)
 
+/** The part of a step that names it, for a route Edge cannot read in full */
+const asStepName = asObject({
+  tool: asMaybe(asString),
+  toolDetails: asObject({
+    name: asString
+  })
+})
+
 /**
  * Bridges that fill the destination from their own liquidity, so the user
  * receives the requested asset even when it differs from the one sent.
@@ -402,9 +411,12 @@ const getAssetKey = (token: LifiStep['action']['toToken']): string => {
   return ASSET_KEY_ALIASES[key] ?? key
 }
 
+/** The tool of the step that collects LI.FI's and Edge's fee */
+const FEE_TOOL = 'feeCollection'
+
 /** The steps that move the asset, without LI.FI's fee collection */
 const getRouteSteps = (includedSteps: LifiStep[]): LifiStep[] =>
-  includedSteps.filter(step => step.tool !== 'feeCollection')
+  includedSteps.filter(step => step.tool !== FEE_TOOL)
 
 /**
  * Finds the wallet asset at a LI.FI address, and whether Edge would show it
@@ -518,6 +530,45 @@ export const checkLifiRoute = async (
     }
   }
   return { ok: true, fallback: found.fallback }
+}
+
+/**
+ * Names each step of a route, such as
+ * `Route: USDC (Base) → [Polymer (Fast)] → USDC (Ethereum)`,
+ * or returns undefined for a route with no steps to name.
+ */
+export const formatLifiRoute = (
+  includedSteps: LifiStep[],
+  chainNames: { [chainId: number]: string }
+): string | undefined => {
+  const steps = getRouteSteps(includedSteps)
+  if (steps.length === 0) return
+  const chainName = (chainId: number): string =>
+    chainNames[chainId] ?? `chain ${chainId}`
+
+  const { fromChainId, fromToken } = steps[0].action
+  let route = `Route: ${fromToken.symbol} (${chainName(fromChainId)})`
+  for (const { action, toolDetails } of steps) {
+    route += ` → [${toolDetails.name}] → ${action.toToken.symbol} (${chainName(
+      action.toChainId
+    )})`
+  }
+  return route
+}
+
+/**
+ * Names the tools of a route whose steps Edge cannot read in full, such as
+ * `Route: [Sushi] → [Uniswap]`, or returns undefined when none has a name.
+ */
+const formatLifiTools = (includedSteps: unknown[]): string | undefined => {
+  const names: string[] = []
+  for (const raw of includedSteps) {
+    const step = asMaybe(asStepName)(raw)
+    if (step == null || step.tool === FEE_TOOL) continue
+    names.push(`[${step.toolDetails.name}]`)
+  }
+  if (names.length === 0) return
+  return `Route: ${names.join(' → ')}`
 }
 
 type ExchangeInfo = ReturnType<typeof asExchangeInfo>
@@ -657,7 +708,8 @@ export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       denyBridges: string | undefined
     ): Promise<{
       quote: ReturnType<typeof asV1Quote>
-      steps: LifiStep[]
+      /** Missing for a same-chain swap whose steps Edge cannot read */
+      steps?: LifiStep[]
       check: LifiRouteCheck
     }> => {
       const params = makeQueryParams({
@@ -693,7 +745,7 @@ export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         // Only a cross-chain route has a fallback to check:
         if (action.fromChainId !== action.toChainId) throw e
         log.warn(`LI.FI quote ${id} has steps it cannot read: ${String(e)}`)
-        return { quote, steps: [], check: { ok: true } }
+        return { quote, check: { ok: true } }
       }
       const check = await checkLifiRoute(
         { action, includedSteps: steps },
@@ -721,11 +773,24 @@ export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     if (!route.check.ok) throw new SwapCurrencyError(swapInfo, request)
 
     const { quote, steps } = route
-    const { estimate, transactionRequest: transactionRequestRaw } = quote
+    const { fallback } = route.check
+    const {
+      action,
+      estimate,
+      transactionRequest: transactionRequestRaw
+    } = quote
 
-    const providers = steps.map(s => s.toolDetails.name)
-    const providersStr = providers.join(' -> ')
-    const metadataNotes = `DEX Providers: ${providersStr}`
+    const routeNote =
+      steps == null
+        ? formatLifiTools(quote.includedSteps)
+        : formatLifiRoute(steps, {
+            [action.fromChainId]: fromWallet.currencyInfo.chainDisplayName,
+            [action.toChainId]: toWallet.currencyInfo.chainDisplayName
+          })
+    const metadataNotes =
+      routeNote == null || fallback == null
+        ? routeNote
+        : `${routeNote}\nIf the swap on ${fallback.chainName} fails, you receive ${fallback.currencyCode} on ${fallback.chainName}.`
     const { approvalAddress } = estimate
     // Everything below is in wallet units. `estimate.fromAmount` stays in
     // LI.FI's units for the approval, which the token contract reads.

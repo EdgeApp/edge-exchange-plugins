@@ -3,6 +3,8 @@
 ## Unreleased
 
 - changed: (Godex) Send affiliate_id on the /info and /info-revert rate requests, as /transaction already does
+- changed: (LI.FI) Skip routes whose failed destination swap would leave a token Edge does not show, retrying once without that bridge
+- changed: (LI.FI) Show the route and the fallback token in the swap's transaction notes
 
 ## 2.64.0 (2026-11-19)
 
