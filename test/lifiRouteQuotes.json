@@ -1,0 +1,1948 @@
+{
+  "routes": {
+    "0x17ae623c": [
+      {
+        "type": "protocol",
+        "tool": "feeCollection",
+        "toolDetails": {
+          "name": "Integrator Fee"
+        },
+        "action": {
+          "fromChainId": 1,
+          "toChainId": 1,
+          "fromToken": {
+            "address": "0x0000000000000000000000000000000000000000",
+            "symbol": "ETH",
+            "coinKey": "ETH"
+          },
+          "toToken": {
+            "address": "0x0000000000000000000000000000000000000000",
+            "symbol": "ETH",
+            "coinKey": "ETH"
+          }
+        }
+      },
+      {
+        "type": "protocol",
+        "tool": "wrapper",
+        "toolDetails": {
+          "name": "Wrapper"
+        },
+        "action": {
+          "fromChainId": 1,
+          "toChainId": 1,
+          "fromToken": {
+            "address": "0x0000000000000000000000000000000000000000",
+            "symbol": "ETH",
+            "coinKey": "ETH"
+          },
+          "toToken": {
+            "address": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
+            "symbol": "WETH",
+            "coinKey": "WETH"
+          }
+        }
+      },
+      {
+        "type": "cross",
+        "tool": "across",
+        "toolDetails": {
+          "name": "AcrossV4"
+        },
+        "action": {
+          "fromChainId": 1,
+          "toChainId": 56,
+          "fromToken": {
+            "address": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
+            "symbol": "WETH",
+            "coinKey": "WETH"
+          },
+          "toToken": {
+            "address": "0x2170Ed0880ac9A755fd29B2688956BD959F933F8",
+            "symbol": "WETH",
+            "coinKey": "WETH"
+          }
+        }
+      },
+      {
+        "type": "swap",
+        "tool": "sushiswap",
+        "toolDetails": {
+          "name": "SushiSwap Aggregator"
+        },
+        "action": {
+          "fromChainId": 56,
+          "toChainId": 56,
+          "fromToken": {
+            "address": "0x2170Ed0880ac9A755fd29B2688956BD959F933F8",
+            "symbol": "WETH",
+            "coinKey": "WETH"
+          },
+          "toToken": {
+            "address": "0x9123400446a56176Eb1B6BE9ee5CF703e409F492",
+            "symbol": "TRADOOR"
+          }
+        }
+      }
+    ],
+    "0x38537744": [
+      {
+        "type": "protocol",
+        "tool": "feeCollection",
+        "toolDetails": {
+          "name": "Integrator Fee"
+        },
+        "action": {
+          "fromChainId": 1,
+          "toChainId": 1,
+          "fromToken": {
+            "address": "0x0000000000000000000000000000000000000000",
+            "symbol": "ETH",
+            "coinKey": "ETH"
+          },
+          "toToken": {
+            "address": "0x0000000000000000000000000000000000000000",
+            "symbol": "ETH",
+            "coinKey": "ETH"
+          }
+        }
+      },
+      {
+        "type": "cross",
+        "tool": "across",
+        "toolDetails": {
+          "name": "AcrossV4"
+        },
+        "action": {
+          "fromChainId": 1,
+          "toChainId": 42161,
+          "fromToken": {
+            "address": "0x0000000000000000000000000000000000000000",
+            "symbol": "ETH",
+            "coinKey": "ETH"
+          },
+          "toToken": {
+            "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+            "symbol": "WETH",
+            "coinKey": "WETH"
+          }
+        }
+      },
+      {
+        "type": "swap",
+        "tool": "fly",
+        "toolDetails": {
+          "name": "Fly"
+        },
+        "action": {
+          "fromChainId": 42161,
+          "toChainId": 42161,
+          "fromToken": {
+            "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+            "symbol": "WETH",
+            "coinKey": "WETH"
+          },
+          "toToken": {
+            "address": "0x10Ea9E5303670331Bdddfa66A4cEA47dae4fcF3b",
+            "symbol": "SESH"
+          }
+        }
+      }
+    ],
+    "0x7d3cc9ab": [
+      {
+        "type": "protocol",
+        "tool": "feeCollection",
+        "toolDetails": {
+          "name": "Integrator Fee"
+        },
+        "action": {
+          "fromChainId": 1,
+          "toChainId": 1,
+          "fromToken": {
+            "address": "0x0000000000000000000000000000000000000000",
+            "symbol": "ETH",
+            "coinKey": "ETH"
+          },
+          "toToken": {
+            "address": "0x0000000000000000000000000000000000000000",
+            "symbol": "ETH",
+            "coinKey": "ETH"
+          }
+        }
+      },
+      {
+        "type": "protocol",
+        "tool": "wrapper",
+        "toolDetails": {
+          "name": "Wrapper"
+        },
+        "action": {
+          "fromChainId": 1,
+          "toChainId": 1,
+          "fromToken": {
+            "address": "0x0000000000000000000000000000000000000000",
+            "symbol": "ETH",
+            "coinKey": "ETH"
+          },
+          "toToken": {
+            "address": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
+            "symbol": "WETH",
+            "coinKey": "WETH"
+          }
+        }
+      },
+      {
+        "type": "cross",
+        "tool": "across",
+        "toolDetails": {
+          "name": "AcrossV4"
+        },
+        "action": {
+          "fromChainId": 1,
+          "toChainId": 137,
+          "fromToken": {
+            "address": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
+            "symbol": "WETH",
+            "coinKey": "WETH"
+          },
+          "toToken": {
+            "address": "0x7ceB23fD6bC0adD59E62ac25578270cFf1b9f619",
+            "symbol": "WETH",
+            "coinKey": "WETH"
+          }
+        }
+      },
+      {
+        "type": "swap",
+        "tool": "fly",
+        "toolDetails": {
+          "name": "Fly"
+        },
+        "action": {
+          "fromChainId": 137,
+          "toChainId": 137,
+          "fromToken": {
+            "address": "0x7ceB23fD6bC0adD59E62ac25578270cFf1b9f619",
+            "symbol": "WETH",
+            "coinKey": "WETH"
+          },
+          "toToken": {
+            "address": "0x0000000000000000000000000000000000000000",
+            "symbol": "POL",
+            "coinKey": "POL"
+          }
+        }
+      }
+    ],
+    "0x84301c73": [
+      {
+        "type": "protocol",
+        "tool": "feeCollection",
+        "toolDetails": {
+          "name": "Integrator Fee"
+        },
+        "action": {
+          "fromChainId": 1,
+          "toChainId": 1,
+          "fromToken": {
+            "address": "0x0000000000000000000000000000000000000000",
+            "symbol": "ETH",
+            "coinKey": "ETH"
+          },
+          "toToken": {
+            "address": "0x0000000000000000000000000000000000000000",
+            "symbol": "ETH",
+            "coinKey": "ETH"
+          }
+        }
+      },
+      {
+        "type": "cross",
+        "tool": "across",
+        "toolDetails": {
+          "name": "AcrossV4"
+        },
+        "action": {
+          "fromChainId": 1,
+          "toChainId": 42161,
+          "fromToken": {
+            "address": "0x0000000000000000000000000000000000000000",
+            "symbol": "ETH",
+            "coinKey": "ETH"
+          },
+          "toToken": {
+            "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+            "symbol": "WETH",
+            "coinKey": "WETH"
+          }
+        }
+      },
+      {
+        "type": "swap",
+        "tool": "fly",
+        "toolDetails": {
+          "name": "Fly"
+        },
+        "action": {
+          "fromChainId": 42161,
+          "toChainId": 42161,
+          "fromToken": {
+            "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+            "symbol": "WETH",
+            "coinKey": "WETH"
+          },
+          "toToken": {
+            "address": "0x10Ea9E5303670331Bdddfa66A4cEA47dae4fcF3b",
+            "symbol": "SESH"
+          }
+        }
+      }
+    ],
+    "0x8a357dc8": [
+      {
+        "type": "protocol",
+        "tool": "feeCollection",
+        "toolDetails": {
+          "name": "Integrator Fee"
+        },
+        "action": {
+          "fromChainId": 8453,
+          "toChainId": 8453,
+          "fromToken": {
+            "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+            "symbol": "USDC",
+            "coinKey": "USDC"
+          },
+          "toToken": {
+            "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+            "symbol": "USDC",
+            "coinKey": "USDC"
+          }
+        }
+      },
+      {
+        "type": "cross",
+        "tool": "across",
+        "toolDetails": {
+          "name": "AcrossV4"
+        },
+        "action": {
+          "fromChainId": 8453,
+          "toChainId": 999,
+          "fromToken": {
+            "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+            "symbol": "USDC",
+            "coinKey": "USDC"
+          },
+          "toToken": {
+            "address": "0xb88339CB7199b77E23DB6E890353E22632Ba630f",
+            "symbol": "USDC",
+            "coinKey": "USDC"
+          }
+        }
+      },
+      {
+        "type": "swap",
+        "tool": "kyberswap",
+        "toolDetails": {
+          "name": "Kyberswap"
+        },
+        "action": {
+          "fromChainId": 999,
+          "toChainId": 999,
+          "fromToken": {
+            "address": "0xb88339CB7199b77E23DB6E890353E22632Ba630f",
+            "symbol": "USDC",
+            "coinKey": "USDC"
+          },
+          "toToken": {
+            "address": "0x0000000000000000000000000000000000000000",
+            "symbol": "HYPE",
+            "coinKey": "HYPE"
+          }
+        }
+      }
+    ],
+    "0x9118b72e": [
+      {
+        "type": "protocol",
+        "tool": "feeCollection",
+        "toolDetails": {
+          "name": "Integrator Fee"
+        },
+        "action": {
+          "fromChainId": 1,
+          "toChainId": 1,
+          "fromToken": {
+            "address": "0x0000000000000000000000000000000000000000",
+            "symbol": "ETH",
+            "coinKey": "ETH"
+          },
+          "toToken": {
+            "address": "0x0000000000000000000000000000000000000000",
+            "symbol": "ETH",
+            "coinKey": "ETH"
+          }
+        }
+      },
+      {
+        "type": "cross",
+        "tool": "symbiosis",
+        "toolDetails": {
+          "name": "Symbiosis"
+        },
+        "action": {
+          "fromChainId": 1,
+          "toChainId": 999,
+          "fromToken": {
+            "address": "0x0000000000000000000000000000000000000000",
+            "symbol": "ETH",
+            "coinKey": "ETH"
+          },
+          "toToken": {
+            "address": "0x0000000000000000000000000000000000000000",
+            "symbol": "HYPE",
+            "coinKey": "HYPE"
+          }
+        }
+      }
+    ],
+    "0x999a9b4d": [
+      {
+        "type": "protocol",
+        "tool": "feeCollection",
+        "toolDetails": {
+          "name": "Integrator Fee"
+        },
+        "action": {
+          "fromChainId": 1,
+          "toChainId": 1,
+          "fromToken": {
+            "address": "0x0000000000000000000000000000000000000000",
+            "symbol": "ETH",
+            "coinKey": "ETH"
+          },
+          "toToken": {
+            "address": "0x0000000000000000000000000000000000000000",
+            "symbol": "ETH",
+            "coinKey": "ETH"
+          }
+        }
+      },
+      {
+        "type": "cross",
+        "tool": "across",
+        "toolDetails": {
+          "name": "AcrossV4"
+        },
+        "action": {
+          "fromChainId": 1,
+          "toChainId": 56,
+          "fromToken": {
+            "address": "0x0000000000000000000000000000000000000000",
+            "symbol": "ETH",
+            "coinKey": "ETH"
+          },
+          "toToken": {
+            "address": "0x2170Ed0880ac9A755fd29B2688956BD959F933F8",
+            "symbol": "WETH",
+            "coinKey": "WETH"
+          }
+        }
+      },
+      {
+        "type": "swap",
+        "tool": "okx",
+        "toolDetails": {
+          "name": "OKX Dex Aggregator"
+        },
+        "action": {
+          "fromChainId": 56,
+          "toChainId": 56,
+          "fromToken": {
+            "address": "0x2170Ed0880ac9A755fd29B2688956BD959F933F8",
+            "symbol": "WETH",
+            "coinKey": "WETH"
+          },
+          "toToken": {
+            "address": "0x9123400446a56176Eb1B6BE9ee5CF703e409F492",
+            "symbol": "TRADOOR"
+          }
+        }
+      }
+    ],
+    "0x9e00aafc": [
+      {
+        "type": "protocol",
+        "tool": "feeCollection",
+        "toolDetails": {
+          "name": "Integrator Fee"
+        },
+        "action": {
+          "fromChainId": 1,
+          "toChainId": 1,
+          "fromToken": {
+            "address": "0x0000000000000000000000000000000000000000",
+            "symbol": "ETH",
+            "coinKey": "ETH"
+          },
+          "toToken": {
+            "address": "0x0000000000000000000000000000000000000000",
+            "symbol": "ETH",
+            "coinKey": "ETH"
+          }
+        }
+      },
+      {
+        "type": "protocol",
+        "tool": "wrapper",
+        "toolDetails": {
+          "name": "Wrapper"
+        },
+        "action": {
+          "fromChainId": 1,
+          "toChainId": 1,
+          "fromToken": {
+            "address": "0x0000000000000000000000000000000000000000",
+            "symbol": "ETH",
+            "coinKey": "ETH"
+          },
+          "toToken": {
+            "address": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
+            "symbol": "WETH",
+            "coinKey": "WETH"
+          }
+        }
+      },
+      {
+        "type": "cross",
+        "tool": "across",
+        "toolDetails": {
+          "name": "AcrossV4"
+        },
+        "action": {
+          "fromChainId": 1,
+          "toChainId": 56,
+          "fromToken": {
+            "address": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
+            "symbol": "WETH",
+            "coinKey": "WETH"
+          },
+          "toToken": {
+            "address": "0x2170Ed0880ac9A755fd29B2688956BD959F933F8",
+            "symbol": "WETH",
+            "coinKey": "WETH"
+          }
+        }
+      },
+      {
+        "type": "swap",
+        "tool": "sushiswap",
+        "toolDetails": {
+          "name": "SushiSwap Aggregator"
+        },
+        "action": {
+          "fromChainId": 56,
+          "toChainId": 56,
+          "fromToken": {
+            "address": "0x2170Ed0880ac9A755fd29B2688956BD959F933F8",
+            "symbol": "WETH",
+            "coinKey": "WETH"
+          },
+          "toToken": {
+            "address": "0x0000000000000000000000000000000000000000",
+            "symbol": "BNB",
+            "coinKey": "BNB"
+          }
+        }
+      }
+    ],
+    "0x9ed9ba13": [
+      {
+        "type": "protocol",
+        "tool": "feeCollection",
+        "toolDetails": {
+          "name": "Integrator Fee"
+        },
+        "action": {
+          "fromChainId": 8453,
+          "toChainId": 8453,
+          "fromToken": {
+            "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+            "symbol": "USDC",
+            "coinKey": "USDC"
+          },
+          "toToken": {
+            "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+            "symbol": "USDC",
+            "coinKey": "USDC"
+          }
+        }
+      },
+      {
+        "type": "cross",
+        "tool": "near",
+        "toolDetails": {
+          "name": "NearIntents"
+        },
+        "action": {
+          "fromChainId": 8453,
+          "toChainId": 1,
+          "fromToken": {
+            "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+            "symbol": "USDC",
+            "coinKey": "USDC"
+          },
+          "toToken": {
+            "address": "0xdeF1b2D939EdC0E4d35806c59b3166F790175afe",
+            "symbol": "INX"
+          }
+        }
+      },
+      {
+        "type": "swap",
+        "tool": "smartDeposits",
+        "toolDetails": {
+          "name": "Smart Deposits"
+        },
+        "action": {
+          "fromChainId": 1,
+          "toChainId": 1,
+          "fromToken": {
+            "address": "0xdeF1b2D939EdC0E4d35806c59b3166F790175afe",
+            "symbol": "INX"
+          },
+          "toToken": {
+            "address": "0x00f3C42833C3170159af4E92dbb451Fb3F708917",
+            "symbol": "ICP"
+          }
+        }
+      }
+    ],
+    "0xd833b2bb": [
+      {
+        "type": "protocol",
+        "tool": "feeCollection",
+        "toolDetails": {
+          "name": "Integrator Fee"
+        },
+        "action": {
+          "fromChainId": 1,
+          "toChainId": 1,
+          "fromToken": {
+            "address": "0x0000000000000000000000000000000000000000",
+            "symbol": "ETH",
+            "coinKey": "ETH"
+          },
+          "toToken": {
+            "address": "0x0000000000000000000000000000000000000000",
+            "symbol": "ETH",
+            "coinKey": "ETH"
+          }
+        }
+      },
+      {
+        "type": "cross",
+        "tool": "across",
+        "toolDetails": {
+          "name": "AcrossV4"
+        },
+        "action": {
+          "fromChainId": 1,
+          "toChainId": 42161,
+          "fromToken": {
+            "address": "0x0000000000000000000000000000000000000000",
+            "symbol": "ETH",
+            "coinKey": "ETH"
+          },
+          "toToken": {
+            "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+            "symbol": "WETH",
+            "coinKey": "WETH"
+          }
+        }
+      },
+      {
+        "type": "swap",
+        "tool": "fly",
+        "toolDetails": {
+          "name": "Fly"
+        },
+        "action": {
+          "fromChainId": 42161,
+          "toChainId": 42161,
+          "fromToken": {
+            "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+            "symbol": "WETH",
+            "coinKey": "WETH"
+          },
+          "toToken": {
+            "address": "0x10Ea9E5303670331Bdddfa66A4cEA47dae4fcF3b",
+            "symbol": "SESH"
+          }
+        }
+      }
+    ],
+    "0xe02bf601": [
+      {
+        "type": "protocol",
+        "tool": "feeCollection",
+        "toolDetails": {
+          "name": "Integrator Fee"
+        },
+        "action": {
+          "fromChainId": 1,
+          "toChainId": 1,
+          "fromToken": {
+            "address": "0x0000000000000000000000000000000000000000",
+            "symbol": "ETH",
+            "coinKey": "ETH"
+          },
+          "toToken": {
+            "address": "0x0000000000000000000000000000000000000000",
+            "symbol": "ETH",
+            "coinKey": "ETH"
+          }
+        }
+      },
+      {
+        "type": "protocol",
+        "tool": "wrapper",
+        "toolDetails": {
+          "name": "Wrapper"
+        },
+        "action": {
+          "fromChainId": 1,
+          "toChainId": 1,
+          "fromToken": {
+            "address": "0x0000000000000000000000000000000000000000",
+            "symbol": "ETH",
+            "coinKey": "ETH"
+          },
+          "toToken": {
+            "address": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
+            "symbol": "WETH",
+            "coinKey": "WETH"
+          }
+        }
+      },
+      {
+        "type": "cross",
+        "tool": "across",
+        "toolDetails": {
+          "name": "AcrossV4"
+        },
+        "action": {
+          "fromChainId": 1,
+          "toChainId": 56,
+          "fromToken": {
+            "address": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
+            "symbol": "WETH",
+            "coinKey": "WETH"
+          },
+          "toToken": {
+            "address": "0x2170Ed0880ac9A755fd29B2688956BD959F933F8",
+            "symbol": "WETH",
+            "coinKey": "WETH"
+          }
+        }
+      },
+      {
+        "type": "swap",
+        "tool": "fly",
+        "toolDetails": {
+          "name": "Fly"
+        },
+        "action": {
+          "fromChainId": 56,
+          "toChainId": 56,
+          "fromToken": {
+            "address": "0x2170Ed0880ac9A755fd29B2688956BD959F933F8",
+            "symbol": "WETH",
+            "coinKey": "WETH"
+          },
+          "toToken": {
+            "address": "0x0000000000000000000000000000000000000000",
+            "symbol": "BNB",
+            "coinKey": "BNB"
+          }
+        }
+      }
+    ]
+  },
+  "quotes": {
+    "eth-arb-eth": {
+      "id": "01a280aa-593f-7245-8378-7216be0f6e76:0",
+      "type": "lifi",
+      "tool": "arbitrum",
+      "action": {
+        "fromChainId": 1,
+        "toChainId": 42161,
+        "fromAmount": "100000000000000000",
+        "fromToken": {
+          "address": "0x0000000000000000000000000000000000000000",
+          "chainId": 1,
+          "symbol": "ETH",
+          "decimals": 18,
+          "coinKey": "ETH"
+        },
+        "toToken": {
+          "address": "0x0000000000000000000000000000000000000000",
+          "chainId": 42161,
+          "symbol": "ETH",
+          "decimals": 18,
+          "coinKey": "ETH"
+        }
+      },
+      "estimate": {
+        "fromAmount": "100000000000000000",
+        "toAmount": "99750000000000000",
+        "toAmountMin": "99750000000000000",
+        "approvalAddress": "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE",
+        "executionDuration": 588
+      },
+      "includedSteps": [
+        {
+          "type": "protocol",
+          "tool": "feeCollection",
+          "toolDetails": {
+            "name": "Integrator Fee"
+          },
+          "action": {
+            "fromChainId": 1,
+            "toChainId": 1,
+            "fromToken": {
+              "address": "0x0000000000000000000000000000000000000000",
+              "symbol": "ETH",
+              "coinKey": "ETH"
+            },
+            "toToken": {
+              "address": "0x0000000000000000000000000000000000000000",
+              "symbol": "ETH",
+              "coinKey": "ETH"
+            }
+          }
+        },
+        {
+          "type": "cross",
+          "tool": "arbitrum",
+          "toolDetails": {
+            "name": "Arbitrum Bridge"
+          },
+          "action": {
+            "fromChainId": 1,
+            "toChainId": 42161,
+            "fromToken": {
+              "address": "0x0000000000000000000000000000000000000000",
+              "symbol": "ETH",
+              "coinKey": "ETH"
+            },
+            "toToken": {
+              "address": "0x0000000000000000000000000000000000000000",
+              "symbol": "ETH",
+              "coinKey": "ETH"
+            }
+          }
+        }
+      ],
+      "transactionRequest": {
+        "data": "0x3cc9517b00000000000000000000000000000000000000000000000000000000000000a0",
+        "to": "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE",
+        "value": "0x16348c38fe16360",
+        "from": "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045",
+        "chainId": 1,
+        "gasPrice": "0xa5b12c0",
+        "gasLimit": "0x40228"
+      }
+    },
+    "eth-arbtoken": {
+      "id": "01a280aa-f842-732c-95dd-616a4b92a1d7:0",
+      "type": "lifi",
+      "tool": "layerswap",
+      "action": {
+        "fromChainId": 1,
+        "toChainId": 42161,
+        "fromAmount": "200000000000000000",
+        "fromToken": {
+          "address": "0x0000000000000000000000000000000000000000",
+          "chainId": 1,
+          "symbol": "ETH",
+          "decimals": 18,
+          "coinKey": "ETH"
+        },
+        "toToken": {
+          "address": "0x912CE59144191C1204E64559FE8253a0e49E6548",
+          "chainId": 42161,
+          "symbol": "ARB",
+          "decimals": 18,
+          "coinKey": "ARB"
+        }
+      },
+      "estimate": {
+        "fromAmount": "200000000000000000",
+        "toAmount": "2687199555328476000000",
+        "toAmountMin": "2661972640693141300000",
+        "approvalAddress": "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE",
+        "executionDuration": 14
+      },
+      "includedSteps": [
+        {
+          "type": "protocol",
+          "tool": "feeCollection",
+          "toolDetails": {
+            "name": "Integrator Fee"
+          },
+          "action": {
+            "fromChainId": 1,
+            "toChainId": 1,
+            "fromToken": {
+              "address": "0x0000000000000000000000000000000000000000",
+              "symbol": "ETH",
+              "coinKey": "ETH"
+            },
+            "toToken": {
+              "address": "0x0000000000000000000000000000000000000000",
+              "symbol": "ETH",
+              "coinKey": "ETH"
+            }
+          }
+        },
+        {
+          "type": "cross",
+          "tool": "layerswap",
+          "toolDetails": {
+            "name": "Layerswap"
+          },
+          "action": {
+            "fromChainId": 1,
+            "toChainId": 42161,
+            "fromToken": {
+              "address": "0x0000000000000000000000000000000000000000",
+              "symbol": "ETH",
+              "coinKey": "ETH"
+            },
+            "toToken": {
+              "address": "0x912CE59144191C1204E64559FE8253a0e49E6548",
+              "symbol": "ARB",
+              "coinKey": "ARB"
+            }
+          }
+        }
+      ],
+      "transactionRequest": {
+        "data": "0x4c279d6b0000000000000000000000000000000000000000000000000000000000000060",
+        "to": "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE",
+        "value": "0x2c68af0bb140000",
+        "from": "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045",
+        "chainId": 1,
+        "gasPrice": "0xa65e7ee",
+        "gasLimit": "0x38abd"
+      }
+    },
+    "eth-bnb-denylayerswap": {
+      "id": "01a280ab-2634-7d6f-ac34-9c82360fc4f2:0",
+      "type": "lifi",
+      "tool": "lifiIntents",
+      "action": {
+        "fromChainId": 1,
+        "toChainId": 56,
+        "fromAmount": "200000000000000000",
+        "fromToken": {
+          "address": "0x0000000000000000000000000000000000000000",
+          "chainId": 1,
+          "symbol": "ETH",
+          "decimals": 18,
+          "coinKey": "ETH"
+        },
+        "toToken": {
+          "address": "0x0000000000000000000000000000000000000000",
+          "chainId": 56,
+          "symbol": "BNB",
+          "decimals": 18,
+          "coinKey": "BNB"
+        }
+      },
+      "estimate": {
+        "fromAmount": "200000000000000000",
+        "toAmount": "631595441993691000",
+        "toAmountMin": "631595441993691000",
+        "approvalAddress": "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE",
+        "executionDuration": 30
+      },
+      "includedSteps": [
+        {
+          "type": "protocol",
+          "tool": "feeCollection",
+          "toolDetails": {
+            "name": "Integrator Fee"
+          },
+          "action": {
+            "fromChainId": 1,
+            "toChainId": 1,
+            "fromToken": {
+              "address": "0x0000000000000000000000000000000000000000",
+              "symbol": "ETH",
+              "coinKey": "ETH"
+            },
+            "toToken": {
+              "address": "0x0000000000000000000000000000000000000000",
+              "symbol": "ETH",
+              "coinKey": "ETH"
+            }
+          }
+        },
+        {
+          "type": "cross",
+          "tool": "lifiIntents",
+          "toolDetails": {
+            "name": "LI.FI Intents"
+          },
+          "action": {
+            "fromChainId": 1,
+            "toChainId": 56,
+            "fromToken": {
+              "address": "0x0000000000000000000000000000000000000000",
+              "symbol": "ETH",
+              "coinKey": "ETH"
+            },
+            "toToken": {
+              "address": "0x0000000000000000000000000000000000000000",
+              "symbol": "BNB",
+              "coinKey": "BNB"
+            }
+          }
+        }
+      ],
+      "transactionRequest": {
+        "data": "0x6d21c5df0000000000000000000000000000000000000000000000000000000000000060",
+        "to": "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE",
+        "value": "0x2c68af0bb140000",
+        "from": "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045",
+        "chainId": 1,
+        "gasPrice": "0xa65e7ee",
+        "gasLimit": "0x36b8a"
+      }
+    },
+    "eth-bnb": {
+      "id": "01a280aa-e203-756c-bc8c-ec6d16483187:0",
+      "type": "lifi",
+      "tool": "layerswap",
+      "action": {
+        "fromChainId": 1,
+        "toChainId": 56,
+        "fromAmount": "200000000000000000",
+        "fromToken": {
+          "address": "0x0000000000000000000000000000000000000000",
+          "chainId": 1,
+          "symbol": "ETH",
+          "decimals": 18,
+          "coinKey": "ETH"
+        },
+        "toToken": {
+          "address": "0x0000000000000000000000000000000000000000",
+          "chainId": 56,
+          "symbol": "BNB",
+          "decimals": 18,
+          "coinKey": "BNB"
+        }
+      },
+      "estimate": {
+        "fromAmount": "200000000000000000",
+        "toAmount": "632334470000000000",
+        "toAmountMin": "626811710000000000",
+        "approvalAddress": "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE",
+        "executionDuration": 22
+      },
+      "includedSteps": [
+        {
+          "type": "protocol",
+          "tool": "feeCollection",
+          "toolDetails": {
+            "name": "Integrator Fee"
+          },
+          "action": {
+            "fromChainId": 1,
+            "toChainId": 1,
+            "fromToken": {
+              "address": "0x0000000000000000000000000000000000000000",
+              "symbol": "ETH",
+              "coinKey": "ETH"
+            },
+            "toToken": {
+              "address": "0x0000000000000000000000000000000000000000",
+              "symbol": "ETH",
+              "coinKey": "ETH"
+            }
+          }
+        },
+        {
+          "type": "cross",
+          "tool": "layerswap",
+          "toolDetails": {
+            "name": "Layerswap"
+          },
+          "action": {
+            "fromChainId": 1,
+            "toChainId": 56,
+            "fromToken": {
+              "address": "0x0000000000000000000000000000000000000000",
+              "symbol": "ETH",
+              "coinKey": "ETH"
+            },
+            "toToken": {
+              "address": "0x0000000000000000000000000000000000000000",
+              "symbol": "BNB",
+              "coinKey": "BNB"
+            }
+          }
+        }
+      ],
+      "transactionRequest": {
+        "data": "0x4c279d6b0000000000000000000000000000000000000000000000000000000000000060",
+        "to": "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE",
+        "value": "0x2c68af0bb140000",
+        "from": "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045",
+        "chainId": 1,
+        "gasPrice": "0xa65e7ee",
+        "gasLimit": "0x38a9e"
+      }
+    },
+    "eth-bscusdt-denysym": {
+      "id": "01a280ab-3099-7f11-ac45-b7d2053c8f1c:0",
+      "type": "lifi",
+      "tool": "layerswap",
+      "action": {
+        "fromChainId": 1,
+        "toChainId": 56,
+        "fromAmount": "200000000000000000",
+        "fromToken": {
+          "address": "0x0000000000000000000000000000000000000000",
+          "chainId": 1,
+          "symbol": "ETH",
+          "decimals": 18,
+          "coinKey": "ETH"
+        },
+        "toToken": {
+          "address": "0x55d398326f99059fF775485246999027B3197955",
+          "chainId": 56,
+          "symbol": "USDT",
+          "decimals": 18,
+          "coinKey": "USDT"
+        }
+      },
+      "estimate": {
+        "fromAmount": "200000000000000000",
+        "toAmount": "270221010000000000000",
+        "toAmountMin": "267054850000000000000",
+        "approvalAddress": "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE",
+        "executionDuration": 22
+      },
+      "includedSteps": [
+        {
+          "type": "protocol",
+          "tool": "feeCollection",
+          "toolDetails": {
+            "name": "Integrator Fee"
+          },
+          "action": {
+            "fromChainId": 1,
+            "toChainId": 1,
+            "fromToken": {
+              "address": "0x0000000000000000000000000000000000000000",
+              "symbol": "ETH",
+              "coinKey": "ETH"
+            },
+            "toToken": {
+              "address": "0x0000000000000000000000000000000000000000",
+              "symbol": "ETH",
+              "coinKey": "ETH"
+            }
+          }
+        },
+        {
+          "type": "cross",
+          "tool": "layerswap",
+          "toolDetails": {
+            "name": "Layerswap"
+          },
+          "action": {
+            "fromChainId": 1,
+            "toChainId": 56,
+            "fromToken": {
+              "address": "0x0000000000000000000000000000000000000000",
+              "symbol": "ETH",
+              "coinKey": "ETH"
+            },
+            "toToken": {
+              "address": "0x55d398326f99059fF775485246999027B3197955",
+              "symbol": "USDT",
+              "coinKey": "USDT"
+            }
+          }
+        }
+      ],
+      "transactionRequest": {
+        "data": "0x4c279d6b0000000000000000000000000000000000000000000000000000000000000060",
+        "to": "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE",
+        "value": "0x2c68af0bb140000",
+        "from": "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045",
+        "chainId": 1,
+        "gasPrice": "0xa65e7ee",
+        "gasLimit": "0x38aae"
+      }
+    },
+    "eth-bscusdt-symbiosis": {
+      "id": "01a280ab-04dc-70a8-a03f-7c1a17699cbd:0",
+      "type": "lifi",
+      "tool": "symbiosis",
+      "action": {
+        "fromChainId": 1,
+        "toChainId": 56,
+        "fromAmount": "200000000000000000",
+        "fromToken": {
+          "address": "0x0000000000000000000000000000000000000000",
+          "chainId": 1,
+          "symbol": "ETH",
+          "decimals": 18,
+          "coinKey": "ETH"
+        },
+        "toToken": {
+          "address": "0x55d398326f99059fF775485246999027B3197955",
+          "chainId": 56,
+          "symbol": "USDT",
+          "decimals": 18,
+          "coinKey": "USDT"
+        }
+      },
+      "estimate": {
+        "fromAmount": "200000000000000000",
+        "toAmount": "269548201777933562158",
+        "toAmountMin": "264868903057935230292",
+        "approvalAddress": "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE",
+        "executionDuration": 22
+      },
+      "includedSteps": [
+        {
+          "type": "protocol",
+          "tool": "feeCollection",
+          "toolDetails": {
+            "name": "Integrator Fee"
+          },
+          "action": {
+            "fromChainId": 1,
+            "toChainId": 1,
+            "fromToken": {
+              "address": "0x0000000000000000000000000000000000000000",
+              "symbol": "ETH",
+              "coinKey": "ETH"
+            },
+            "toToken": {
+              "address": "0x0000000000000000000000000000000000000000",
+              "symbol": "ETH",
+              "coinKey": "ETH"
+            }
+          }
+        },
+        {
+          "type": "swap",
+          "tool": "kyberswap",
+          "toolDetails": {
+            "name": "Kyberswap"
+          },
+          "action": {
+            "fromChainId": 1,
+            "toChainId": 1,
+            "fromToken": {
+              "address": "0x0000000000000000000000000000000000000000",
+              "symbol": "ETH",
+              "coinKey": "ETH"
+            },
+            "toToken": {
+              "address": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+              "symbol": "USDC",
+              "coinKey": "USDC"
+            }
+          }
+        },
+        {
+          "type": "cross",
+          "tool": "symbiosis",
+          "toolDetails": {
+            "name": "Symbiosis"
+          },
+          "action": {
+            "fromChainId": 1,
+            "toChainId": 56,
+            "fromToken": {
+              "address": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+              "symbol": "USDC",
+              "coinKey": "USDC"
+            },
+            "toToken": {
+              "address": "0x55d398326f99059fF775485246999027B3197955",
+              "symbol": "USDT",
+              "coinKey": "USDT"
+            }
+          }
+        }
+      ],
+      "transactionRequest": {
+        "data": "0xc46059b20000000000000000000000000000000000000000000000000000000000000060",
+        "to": "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE",
+        "value": "0x2c68af0bb140000",
+        "from": "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045",
+        "chainId": 1,
+        "gasPrice": "0xa65e7ee",
+        "gasLimit": "0x125d03"
+      }
+    },
+    "eth-hype-denysym": {
+      "id": "01a280aa-824d-7c19-a419-bea1c35242d0:0",
+      "type": "lifi",
+      "tool": "relaydepository",
+      "action": {
+        "fromChainId": 1,
+        "toChainId": 999,
+        "fromAmount": "200000000000000000",
+        "fromToken": {
+          "address": "0x0000000000000000000000000000000000000000",
+          "chainId": 1,
+          "symbol": "ETH",
+          "decimals": 18,
+          "coinKey": "ETH"
+        },
+        "toToken": {
+          "address": "0x0000000000000000000000000000000000000000",
+          "chainId": 999,
+          "symbol": "HYPE",
+          "decimals": 18,
+          "coinKey": "HYPE"
+        }
+      },
+      "estimate": {
+        "fromAmount": "200000000000000000",
+        "toAmount": "4266651914070837036",
+        "toAmountMin": "4245318654500482851",
+        "approvalAddress": "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE",
+        "executionDuration": 2
+      },
+      "includedSteps": [
+        {
+          "type": "protocol",
+          "tool": "feeCollection",
+          "toolDetails": {
+            "name": "Integrator Fee"
+          },
+          "action": {
+            "fromChainId": 1,
+            "toChainId": 1,
+            "fromToken": {
+              "address": "0x0000000000000000000000000000000000000000",
+              "symbol": "ETH",
+              "coinKey": "ETH"
+            },
+            "toToken": {
+              "address": "0x0000000000000000000000000000000000000000",
+              "symbol": "ETH",
+              "coinKey": "ETH"
+            }
+          }
+        },
+        {
+          "type": "cross",
+          "tool": "relaydepository",
+          "toolDetails": {
+            "name": "Relay"
+          },
+          "action": {
+            "fromChainId": 1,
+            "toChainId": 999,
+            "fromToken": {
+              "address": "0x0000000000000000000000000000000000000000",
+              "symbol": "ETH",
+              "coinKey": "ETH"
+            },
+            "toToken": {
+              "address": "0x0000000000000000000000000000000000000000",
+              "symbol": "HYPE",
+              "coinKey": "HYPE"
+            }
+          }
+        }
+      ],
+      "transactionRequest": {
+        "data": "0xa3443faa0000000000000000000000000000000000000000000000000000000000000080",
+        "to": "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE",
+        "value": "0x2c68af0bb140000",
+        "from": "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045",
+        "chainId": 1,
+        "gasPrice": "0xa5b12c0",
+        "gasLimit": "0x29c4f"
+      }
+    },
+    "eth-pol": {
+      "id": "01a280aa-eced-742a-988e-18648b830905:0",
+      "type": "lifi",
+      "tool": "layerswap",
+      "action": {
+        "fromChainId": 1,
+        "toChainId": 137,
+        "fromAmount": "200000000000000000",
+        "fromToken": {
+          "address": "0x0000000000000000000000000000000000000000",
+          "chainId": 1,
+          "symbol": "ETH",
+          "decimals": 18,
+          "coinKey": "ETH"
+        },
+        "toToken": {
+          "address": "0x0000000000000000000000000000000000000000",
+          "chainId": 137,
+          "symbol": "POL",
+          "decimals": 18,
+          "coinKey": "POL"
+        }
+      },
+      "estimate": {
+        "fromAmount": "200000000000000000",
+        "toAmount": "4708519094750000000000",
+        "toAmountMin": "4666030883260000000000",
+        "approvalAddress": "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE",
+        "executionDuration": 17
+      },
+      "includedSteps": [
+        {
+          "type": "protocol",
+          "tool": "feeCollection",
+          "toolDetails": {
+            "name": "Integrator Fee"
+          },
+          "action": {
+            "fromChainId": 1,
+            "toChainId": 1,
+            "fromToken": {
+              "address": "0x0000000000000000000000000000000000000000",
+              "symbol": "ETH",
+              "coinKey": "ETH"
+            },
+            "toToken": {
+              "address": "0x0000000000000000000000000000000000000000",
+              "symbol": "ETH",
+              "coinKey": "ETH"
+            }
+          }
+        },
+        {
+          "type": "cross",
+          "tool": "layerswap",
+          "toolDetails": {
+            "name": "Layerswap"
+          },
+          "action": {
+            "fromChainId": 1,
+            "toChainId": 137,
+            "fromToken": {
+              "address": "0x0000000000000000000000000000000000000000",
+              "symbol": "ETH",
+              "coinKey": "ETH"
+            },
+            "toToken": {
+              "address": "0x0000000000000000000000000000000000000000",
+              "symbol": "POL",
+              "coinKey": "POL"
+            }
+          }
+        }
+      ],
+      "transactionRequest": {
+        "data": "0x4c279d6b0000000000000000000000000000000000000000000000000000000000000060",
+        "to": "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE",
+        "value": "0x2c68af0bb140000",
+        "from": "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045",
+        "chainId": 1,
+        "gasPrice": "0xa65e7ee",
+        "gasLimit": "0x38a9e"
+      }
+    },
+    "usdcarb-bnb-denysquid": {
+      "id": "01a280aa-9382-77ce-af9f-43f6928e62e3:0",
+      "type": "lifi",
+      "tool": "layerswap",
+      "action": {
+        "fromChainId": 42161,
+        "toChainId": 56,
+        "fromAmount": "500000000",
+        "fromToken": {
+          "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+          "chainId": 42161,
+          "symbol": "USDC",
+          "decimals": 6,
+          "coinKey": "USDC"
+        },
+        "toToken": {
+          "address": "0x0000000000000000000000000000000000000000",
+          "chainId": 56,
+          "symbol": "BNB",
+          "decimals": 18,
+          "coinKey": "BNB"
+        }
+      },
+      "estimate": {
+        "fromAmount": "500000000",
+        "toAmount": "1168731960000000000",
+        "toAmountMin": "1158524340000000000",
+        "approvalAddress": "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE",
+        "executionDuration": 15
+      },
+      "includedSteps": [
+        {
+          "type": "protocol",
+          "tool": "feeCollection",
+          "toolDetails": {
+            "name": "Integrator Fee"
+          },
+          "action": {
+            "fromChainId": 42161,
+            "toChainId": 42161,
+            "fromToken": {
+              "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+              "symbol": "USDC",
+              "coinKey": "USDC"
+            },
+            "toToken": {
+              "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+              "symbol": "USDC",
+              "coinKey": "USDC"
+            }
+          }
+        },
+        {
+          "type": "cross",
+          "tool": "layerswap",
+          "toolDetails": {
+            "name": "Layerswap"
+          },
+          "action": {
+            "fromChainId": 42161,
+            "toChainId": 56,
+            "fromToken": {
+              "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+              "symbol": "USDC",
+              "coinKey": "USDC"
+            },
+            "toToken": {
+              "address": "0x0000000000000000000000000000000000000000",
+              "symbol": "BNB",
+              "coinKey": "BNB"
+            }
+          }
+        }
+      ],
+      "transactionRequest": {
+        "data": "0x4c279d6b0000000000000000000000000000000000000000000000000000000000000060",
+        "to": "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE",
+        "value": "0x0",
+        "from": "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045",
+        "chainId": 42161,
+        "gasPrice": "0x13284c0",
+        "gasLimit": "0x2b49a0"
+      }
+    },
+    "usdcarb-bnb-squid": {
+      "id": "01a280aa-8bea-7771-b6f3-912b6c03f0e7:0",
+      "type": "lifi",
+      "tool": "squid",
+      "action": {
+        "fromChainId": 42161,
+        "toChainId": 56,
+        "fromAmount": "500000000",
+        "fromToken": {
+          "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+          "chainId": 42161,
+          "symbol": "USDC",
+          "decimals": 6,
+          "coinKey": "USDC"
+        },
+        "toToken": {
+          "address": "0x0000000000000000000000000000000000000000",
+          "chainId": 56,
+          "symbol": "BNB",
+          "decimals": 18,
+          "coinKey": "BNB"
+        }
+      },
+      "estimate": {
+        "fromAmount": "500000000",
+        "toAmount": "1167229501960579714",
+        "toAmountMin": "1134220125545984782",
+        "approvalAddress": "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE",
+        "executionDuration": 60
+      },
+      "includedSteps": [
+        {
+          "type": "protocol",
+          "tool": "feeCollection",
+          "toolDetails": {
+            "name": "Integrator Fee"
+          },
+          "action": {
+            "fromChainId": 42161,
+            "toChainId": 42161,
+            "fromToken": {
+              "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+              "symbol": "USDC",
+              "coinKey": "USDC"
+            },
+            "toToken": {
+              "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+              "symbol": "USDC",
+              "coinKey": "USDC"
+            }
+          }
+        },
+        {
+          "type": "swap",
+          "tool": "nordstern",
+          "toolDetails": {
+            "name": "Nordstern Finance"
+          },
+          "action": {
+            "fromChainId": 42161,
+            "toChainId": 42161,
+            "fromToken": {
+              "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+              "symbol": "USDC",
+              "coinKey": "USDC"
+            },
+            "toToken": {
+              "address": "0xEB466342C4d449BC9f53A865D5Cb90586f405215",
+              "symbol": "axlUSDC",
+              "coinKey": "axlUSDC"
+            }
+          }
+        },
+        {
+          "type": "cross",
+          "tool": "squid",
+          "toolDetails": {
+            "name": "Squid"
+          },
+          "action": {
+            "fromChainId": 42161,
+            "toChainId": 56,
+            "fromToken": {
+              "address": "0xEB466342C4d449BC9f53A865D5Cb90586f405215",
+              "symbol": "axlUSDC",
+              "coinKey": "axlUSDC"
+            },
+            "toToken": {
+              "address": "0x0000000000000000000000000000000000000000",
+              "symbol": "BNB",
+              "coinKey": "BNB"
+            }
+          }
+        }
+      ],
+      "transactionRequest": {
+        "data": "0xa8f666660000000000000000000000000000000000000000000000000000000000000060",
+        "to": "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE",
+        "value": "0x262074fc3659",
+        "from": "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045",
+        "chainId": 42161,
+        "gasPrice": "0x13284c0",
+        "gasLimit": "0x32f0a9"
+      }
+    },
+    "usdcbase-icp": {
+      "id": "01a280a5-e81a-7b54-a599-439b8758eb78:0",
+      "type": "lifi",
+      "tool": "polymerStandard",
+      "action": {
+        "fromChainId": 8453,
+        "toChainId": 1,
+        "fromAmount": "1800000000",
+        "fromToken": {
+          "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "chainId": 8453,
+          "symbol": "USDC",
+          "decimals": 6,
+          "coinKey": "USDC"
+        },
+        "toToken": {
+          "address": "0x00f3C42833C3170159af4E92dbb451Fb3F708917",
+          "chainId": 1,
+          "symbol": "ICP",
+          "decimals": 8
+        }
+      },
+      "estimate": {
+        "fromAmount": "1800000000",
+        "toAmount": "130959181319",
+        "toAmountMin": "127691992468",
+        "approvalAddress": "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE",
+        "executionDuration": 1080
+      },
+      "includedSteps": [
+        {
+          "type": "protocol",
+          "tool": "feeCollection",
+          "toolDetails": {
+            "name": "Integrator Fee"
+          },
+          "action": {
+            "fromChainId": 8453,
+            "toChainId": 8453,
+            "fromToken": {
+              "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+              "symbol": "USDC",
+              "coinKey": "USDC"
+            },
+            "toToken": {
+              "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+              "symbol": "USDC",
+              "coinKey": "USDC"
+            }
+          }
+        },
+        {
+          "type": "cross",
+          "tool": "polymerStandard",
+          "toolDetails": {
+            "name": "Polymer (Standard)"
+          },
+          "action": {
+            "fromChainId": 8453,
+            "toChainId": 1,
+            "fromToken": {
+              "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+              "symbol": "USDC",
+              "coinKey": "USDC"
+            },
+            "toToken": {
+              "address": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+              "symbol": "USDC",
+              "coinKey": "USDC"
+            }
+          }
+        },
+        {
+          "type": "swap",
+          "tool": "smartDeposits",
+          "toolDetails": {
+            "name": "Smart Deposits"
+          },
+          "action": {
+            "fromChainId": 1,
+            "toChainId": 1,
+            "fromToken": {
+              "address": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+              "symbol": "USDC",
+              "coinKey": "USDC"
+            },
+            "toToken": {
+              "address": "0x00f3C42833C3170159af4E92dbb451Fb3F708917",
+              "symbol": "ICP"
+            }
+          }
+        }
+      ],
+      "transactionRequest": {
+        "data": "0x17917a4e0000000000000000000000000000000000000000000000000000000000000060",
+        "to": "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE",
+        "value": "0x0",
+        "from": "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045",
+        "chainId": 8453,
+        "gasPrice": "0x640151",
+        "gasLimit": "0xb1e6e"
+      }
+    },
+    "usdcbase-unieth": {
+      "id": "01a280aa-6e4a-7300-8023-896dcbcc584d:0",
+      "type": "lifi",
+      "tool": "polymer",
+      "action": {
+        "fromChainId": 8453,
+        "toChainId": 1,
+        "fromAmount": "500000000",
+        "fromToken": {
+          "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "chainId": 8453,
+          "symbol": "USDC",
+          "decimals": 6,
+          "coinKey": "USDC"
+        },
+        "toToken": {
+          "address": "0x1f9840a85d5aF5bf1D1762F925BDADdC4201F984",
+          "chainId": 1,
+          "symbol": "UNI",
+          "decimals": 18
+        }
+      },
+      "estimate": {
+        "fromAmount": "500000000",
+        "toAmount": "131572265604684978128",
+        "toAmountMin": "130421955372120322506",
+        "approvalAddress": "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE",
+        "executionDuration": 10
+      },
+      "includedSteps": [
+        {
+          "type": "protocol",
+          "tool": "feeCollection",
+          "toolDetails": {
+            "name": "Integrator Fee"
+          },
+          "action": {
+            "fromChainId": 8453,
+            "toChainId": 8453,
+            "fromToken": {
+              "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+              "symbol": "USDC",
+              "coinKey": "USDC"
+            },
+            "toToken": {
+              "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+              "symbol": "USDC",
+              "coinKey": "USDC"
+            }
+          }
+        },
+        {
+          "type": "cross",
+          "tool": "polymer",
+          "toolDetails": {
+            "name": "Polymer (Fast)"
+          },
+          "action": {
+            "fromChainId": 8453,
+            "toChainId": 1,
+            "fromToken": {
+              "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+              "symbol": "USDC",
+              "coinKey": "USDC"
+            },
+            "toToken": {
+              "address": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+              "symbol": "USDC",
+              "coinKey": "USDC"
+            }
+          }
+        },
+        {
+          "type": "swap",
+          "tool": "smartDeposits",
+          "toolDetails": {
+            "name": "Smart Deposits"
+          },
+          "action": {
+            "fromChainId": 1,
+            "toChainId": 1,
+            "fromToken": {
+              "address": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+              "symbol": "USDC",
+              "coinKey": "USDC"
+            },
+            "toToken": {
+              "address": "0x1f9840a85d5aF5bf1D1762F925BDADdC4201F984",
+              "symbol": "UNI"
+            }
+          }
+        }
+      ],
+      "transactionRequest": {
+        "data": "0x17917a4e0000000000000000000000000000000000000000000000000000000000000060",
+        "to": "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE",
+        "value": "0x0",
+        "from": "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045",
+        "chainId": 8453,
+        "gasPrice": "0x61d788",
+        "gasLimit": "0xb2c67"
+      }
+    },
+    "usdcbase-usdceth": {
+      "id": "01a280aa-62d4-7ddd-951e-e4f37708c48d:0",
+      "type": "lifi",
+      "tool": "lifiIntents",
+      "action": {
+        "fromChainId": 8453,
+        "toChainId": 1,
+        "fromAmount": "500000000",
+        "fromToken": {
+          "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+          "chainId": 8453,
+          "symbol": "USDC",
+          "decimals": 6,
+          "coinKey": "USDC"
+        },
+        "toToken": {
+          "address": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+          "chainId": 1,
+          "symbol": "USDC",
+          "decimals": 6,
+          "coinKey": "USDC"
+        }
+      },
+      "estimate": {
+        "fromAmount": "500000000",
+        "toAmount": "498708719",
+        "toAmountMin": "498708719",
+        "approvalAddress": "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE",
+        "executionDuration": 26
+      },
+      "includedSteps": [
+        {
+          "type": "protocol",
+          "tool": "feeCollection",
+          "toolDetails": {
+            "name": "Integrator Fee"
+          },
+          "action": {
+            "fromChainId": 8453,
+            "toChainId": 8453,
+            "fromToken": {
+              "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+              "symbol": "USDC",
+              "coinKey": "USDC"
+            },
+            "toToken": {
+              "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+              "symbol": "USDC",
+              "coinKey": "USDC"
+            }
+          }
+        },
+        {
+          "type": "cross",
+          "tool": "lifiIntents",
+          "toolDetails": {
+            "name": "LI.FI Intents"
+          },
+          "action": {
+            "fromChainId": 8453,
+            "toChainId": 1,
+            "fromToken": {
+              "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+              "symbol": "USDC",
+              "coinKey": "USDC"
+            },
+            "toToken": {
+              "address": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+              "symbol": "USDC",
+              "coinKey": "USDC"
+            }
+          }
+        }
+      ],
+      "transactionRequest": {
+        "data": "0x6d21c5df0000000000000000000000000000000000000000000000000000000000000060",
+        "to": "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE",
+        "value": "0x0",
+        "from": "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045",
+        "chainId": 8453,
+        "gasPrice": "0x61d788",
+        "gasLimit": "0xa836c"
+      }
+    }
+  }
+}

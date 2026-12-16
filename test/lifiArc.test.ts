@@ -305,7 +305,7 @@ describe('lifi fetchSwapQuote', function () {
     const plugin = makeLifiPlugin({
       initOptions: {},
       io: { fetch, fetchCors: fetch },
-      log: { warn: () => {} }
+      log: Object.assign(() => {}, { warn: () => {} })
     } as any)
 
     const fetchQuote = async (

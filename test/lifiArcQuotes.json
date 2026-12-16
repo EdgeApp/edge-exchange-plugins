@@ -30,8 +30,24 @@
     },
     "includedSteps": [
       {
+        "type": "swap",
+        "tool": "kyberswap",
         "toolDetails": {
           "name": "Kyberswap"
+        },
+        "action": {
+          "fromChainId": 5042,
+          "toChainId": 5042,
+          "fromToken": {
+            "address": "0x3600000000000000000000000000000000000000",
+            "symbol": "USDC",
+            "coinKey": "USDC"
+          },
+          "toToken": {
+            "address": "0xbEf5f6d51CB62b58e6A8f77868681825C6fe21c1",
+            "symbol": "EURC",
+            "coinKey": "EURC"
+          }
         },
         "estimate": {
           "fromAmount": "2500000",
@@ -83,8 +99,24 @@
     },
     "includedSteps": [
       {
+        "type": "cross",
+        "tool": "polymerStandard",
         "toolDetails": {
           "name": "Polymer (Standard)"
+        },
+        "action": {
+          "fromChainId": 8453,
+          "toChainId": 5042,
+          "fromToken": {
+            "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+            "symbol": "USDC",
+            "coinKey": "USDC"
+          },
+          "toToken": {
+            "address": "0x3600000000000000000000000000000000000000",
+            "symbol": "USDC",
+            "coinKey": "USDC"
+          }
         },
         "estimate": {
           "fromAmount": "2500000",

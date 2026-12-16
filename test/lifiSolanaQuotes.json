@@ -3,6 +3,8 @@
     "id": "bc6a15d1-fbef-4994-8907-0ac44fc73229:0",
     "type": "lifi",
     "action": {
+      "fromChainId": 1151111081099710,
+      "toChainId": 137,
       "fromToken": {
         "address": "11111111111111111111111111111111",
         "decimals": 9
@@ -27,6 +29,20 @@
         "toolDetails": {
           "name": "Integrator Fee"
         },
+        "action": {
+          "fromChainId": 1151111081099710,
+          "toChainId": 1151111081099710,
+          "fromToken": {
+            "address": "11111111111111111111111111111111",
+            "symbol": "SOL",
+            "coinKey": "SOL"
+          },
+          "toToken": {
+            "address": "11111111111111111111111111111111",
+            "symbol": "SOL",
+            "coinKey": "SOL"
+          }
+        },
         "estimate": {
           "fromAmount": "100000000",
           "toAmount": "99500000",
@@ -40,6 +56,20 @@
         "tool": "mayan",
         "toolDetails": {
           "name": "Mayan (Swift)"
+        },
+        "action": {
+          "fromChainId": 1151111081099710,
+          "toChainId": 137,
+          "fromToken": {
+            "address": "11111111111111111111111111111111",
+            "symbol": "SOL",
+            "coinKey": "SOL"
+          },
+          "toToken": {
+            "address": "0x0000000000000000000000000000000000000000",
+            "symbol": "POL",
+            "coinKey": "POL"
+          }
         },
         "estimate": {
           "fromAmount": "99500000",
@@ -58,6 +88,8 @@
     "id": "e2b072a8-1d3d-4e34-b3a6-d716990f34fe:0",
     "type": "lifi",
     "action": {
+      "fromChainId": 1151111081099710,
+      "toChainId": 8453,
       "fromToken": {
         "address": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
         "decimals": 6
@@ -82,6 +114,20 @@
         "toolDetails": {
           "name": "Integrator Fee"
         },
+        "action": {
+          "fromChainId": 1151111081099710,
+          "toChainId": 1151111081099710,
+          "fromToken": {
+            "address": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            "symbol": "USDC",
+            "coinKey": "USDC"
+          },
+          "toToken": {
+            "address": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            "symbol": "USDC",
+            "coinKey": "USDC"
+          }
+        },
         "estimate": {
           "fromAmount": "10000000",
           "toAmount": "9950000",
@@ -95,6 +141,20 @@
         "tool": "relaydepository",
         "toolDetails": {
           "name": "Relay"
+        },
+        "action": {
+          "fromChainId": 1151111081099710,
+          "toChainId": 8453,
+          "fromToken": {
+            "address": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            "symbol": "USDC",
+            "coinKey": "USDC"
+          },
+          "toToken": {
+            "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+            "symbol": "USDC",
+            "coinKey": "USDC"
+          }
         },
         "estimate": {
           "fromAmount": "9950000",
