@@ -71,7 +71,7 @@
     "chai": "^4.2.0",
     "cleaner-config": "^0.1.10",
     "crypto-browserify": "^3.12.0",
-    "edge-core-js": "^2.55.1",
+    "edge-core-js": "^2.56.0",
     "edge-currency-accountbased": "^4.83.0",
     "edge-currency-plugins": "^3.10.0",
     "esbuild-loader": "^4.3.0",

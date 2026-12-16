@@ -504,6 +504,30 @@ export const checkLifiRoute = (
   return { ok: true, fallback: found.fallback }
 }
 
+/**
+ * Names each step of a route, such as
+ * `Route: USDC (Base) → [Polymer (Fast)] → USDC (Ethereum)`,
+ * or returns undefined for a route with no steps to name.
+ */
+export const formatLifiRoute = (
+  includedSteps: LifiStep[],
+  chainNames: { [chainId: number]: string }
+): string | undefined => {
+  const steps = includedSteps.filter(step => step.tool !== 'feeCollection')
+  if (steps.length === 0) return
+  const chainName = (chainId: number): string =>
+    chainNames[chainId] ?? `chain ${chainId}`
+
+  const { fromChainId, fromToken } = steps[0].action
+  let route = `Route: ${fromToken.symbol} (${chainName(fromChainId)})`
+  for (const { action, toolDetails } of steps) {
+    route += ` → [${toolDetails.name}] → ${action.toToken.symbol} (${chainName(
+      action.toChainId
+    )})`
+  }
+  return route
+}
+
 type ExchangeInfo = ReturnType<typeof asExchangeInfo>
 
 /** Shared by the quotes of one `fetchSwapQuote` call */
@@ -707,12 +731,22 @@ export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       }
     }
 
-    const { quote, steps } = route
-    const { estimate, transactionRequest: transactionRequestRaw } = quote
+    const { check, quote, steps } = route
+    const {
+      action,
+      estimate,
+      transactionRequest: transactionRequestRaw
+    } = quote
 
-    const providers = steps.map(s => s.toolDetails.name)
-    const providersStr = providers.join(' -> ')
-    const metadataNotes = `DEX Providers: ${providersStr}`
+    const routeNote = formatLifiRoute(steps, {
+      [action.fromChainId]: fromWallet.currencyInfo.chainDisplayName,
+      [action.toChainId]: toWallet.currencyInfo.chainDisplayName
+    })
+    const fallback = check.ok ? check.fallback : undefined
+    const metadataNotes =
+      routeNote == null || fallback == null
+        ? routeNote
+        : `${routeNote}\nIf the swap on ${fallback.chainName} fails, you receive ${fallback.currencyCode} on ${fallback.chainName}.`
     const { approvalAddress } = estimate
     // Everything below is in wallet units. `estimate.fromAmount` stays in
     // LI.FI's units for the approval, which the token contract reads.
