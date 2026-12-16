@@ -761,6 +761,16 @@ export const denominationToNative = (
 }
 
 /**
+ * A swap-to-address destination arrives as a core-built synthetic wallet whose
+ * id carries this prefix. Synthetic wallets hold the caller's destination
+ * addresses (already validated by the caller), first entry being the caller's
+ * preferred payout address, and they may expose destination memos through a
+ * `getMemos` method. A chain that needs a specific address type takes it from
+ * the list instead (see `getPayoutAddress` in the Houdini plugin).
+ */
+export const SYNTHETIC_WALLET_ID_PREFIX = 'synthetic://'
+
+/**
  * Chains whose native asset swap providers trade as an ERC-20 interface to the
  * native balance, at the interface's precision. Arc's native asset is USDC,
  * which the wallet counts in 18 decimals. LI.FI and 0x trade the same balance
