@@ -356,7 +356,7 @@ const asStepName = asObject({
  * receives the requested asset even when it differs from the one sent.
  * Any other bridge has to deliver the asset it was given.
  */
-const SOLVER_BRIDGES = new Set([
+export const SOLVER_BRIDGES = new Set([
   'chainflip',
   'gasZipBridge',
   'layerswap',
