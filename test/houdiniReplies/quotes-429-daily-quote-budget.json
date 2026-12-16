@@ -1,0 +1,18 @@
+{
+  "capturedAt": "2026-12-11T03:27:19Z",
+  "request": "GET /v2/quotes (ETH to POL, a key whose daily quote budget was spent)",
+  "status": 429,
+  "body": {
+    "code": "RATE_LIMIT_EXCEEDED",
+    "requestId": "b35e85ff-493c-42ce-a9cf-e6dd076a15ed",
+    "retryAfter": 65136,
+    "meta": {
+      "retryAfter": 65136,
+      "limit": 5000,
+      "windowType": "day",
+      "operationType": "quote",
+      "tier": "pro"
+    },
+    "message": "PRO tier: 5000 quote requests per day. Try again in 65136 seconds."
+  }
+}

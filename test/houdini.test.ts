@@ -30,10 +30,12 @@ import { describe, it } from 'mocha'
 import path from 'path'
 
 import {
+  DEX_CONFIRM_RATE_LIMIT_WAIT_MS,
   makeHoudiniPlugin,
   quoteValidUntilMs,
   rateLimitDelayMs
 } from '../src/swap/central/houdini'
+import { snooze } from '../src/util/utils'
 import { asTestConfig } from './testconfig'
 
 const config = makeConfig(asTestConfig, './testconfig.json')
@@ -69,6 +71,28 @@ const toResponse = (cached: CachedResponse): FetchResponseLike => ({
   status: cached.status,
   json: async () => JSON.parse(cached.body),
   text: async () => cached.body
+})
+
+/**
+ * A 429 in the shape the live API sends, for a per-minute budget of `limit`
+ * calls of the given kind.
+ */
+const rateLimitReply = (
+  limit: number,
+  operationType: string,
+  retryAfter?: number
+): object => ({
+  code: 'RATE_LIMIT_EXCEEDED',
+  requestId: '00000000-0000-0000-0000-000000000000',
+  ...(retryAfter == null ? {} : { retryAfter }),
+  meta: {
+    ...(retryAfter == null ? {} : { retryAfter }),
+    limit,
+    windowType: 'minute',
+    operationType,
+    tier: 'pro'
+  },
+  message: `PRO tier: ${limit} ${operationType} requests per minute.`
 })
 
 /** The last create-exchange request body, for asserting what went out. */
@@ -523,6 +547,65 @@ interface ScriptedQuote {
   requiresApproval?: boolean
 }
 
+/**
+ * A scripted "status" meaning the call never got an answer. The fetch rejects
+ * the way the Android bridge does, naming the request URL.
+ */
+const TRANSPORT_FAILURE = 0
+
+/**
+ * Houdini's reply when it could not price the route an order was created on,
+ * captured live from `POST /v2/exchanges`. The next route created fine.
+ */
+const PRICE_QUOTES_NOT_RETRIEVED: unknown = JSON.parse(
+  fs.readFileSync(
+    path.join(
+      __dirname,
+      'houdiniReplies',
+      'exchanges-503-price-quotes-not-retrieved.json'
+    ),
+    'utf8'
+  )
+).body
+
+/**
+ * The amount Houdini echoed for a wei-precise send of 0.021056825373598826
+ * ETH, captured live from `GET /v2/quotes`. The wire reads
+ * 0.021056825373598827: the request, round-tripped through a double.
+ */
+const WEI_PRECISE_ECHO: number = JSON.parse(
+  fs.readFileSync(
+    path.join(
+      __dirname,
+      'houdiniReplies',
+      'quotes-200-wei-precise-amount-echo.json'
+    ),
+    'utf8'
+  )
+).body.quotes.find((quote: { type: string }) => quote.type === 'private')
+  .amountIn
+
+/**
+ * Houdini's 429 once a key's daily quote budget is spent, captured live from
+ * `GET /v2/quotes`. `retryAfter` is the rest of the day.
+ */
+const DAILY_QUOTE_BUDGET_SPENT: ScriptedReply = JSON.parse(
+  fs.readFileSync(
+    path.join(
+      __dirname,
+      'houdiniReplies',
+      'quotes-429-daily-quote-budget.json'
+    ),
+    'utf8'
+  )
+)
+
+/** A scripted reply with an explicit status and body. */
+interface ScriptedReply {
+  status: number
+  body: unknown
+}
+
 /** The router a scripted dex order asks the source wallet to call. */
 const DEX_ROUTER = '0x3333333333333333333333333333333333333333'
 
@@ -537,9 +620,9 @@ interface Script {
   /**
    * HTTP statuses handed to successive `quotes` calls. The final entry repeats
    * once the list runs out, so `[429]` rate-limits forever and `[429, 200]`
-   * rate-limits once.
+   * rate-limits once. Every status list also takes `TRANSPORT_FAILURE`.
    */
-  quoteStatuses?: number[]
+  quoteStatuses?: Array<number | ScriptedReply>
   /**
    * Chains the provider lists tokens for but serves no native coin on. The
    * token list still answers 200 for them, it just holds nothing that matches,
@@ -559,16 +642,22 @@ interface Script {
   orderError?: unknown
   /**
    * HTTP statuses handed to successive `exchanges` calls, same repeat-last rule
-   * as `quoteStatuses`. A 429 answers with the rate-limit envelope and a 409
-   * with the `STATIC_DEPOSIT_IN_USE` one.
+   * as `quoteStatuses`. A 429 answers with the rate-limit envelope, a 409 with
+   * the `STATIC_DEPOSIT_IN_USE` one and a 503 with the live
+   * `PRICE_QUOTES_NOT_RETRIEVED` one. An entry can also give the reply whole.
    */
-  orderStatuses?: number[]
+  orderStatuses?: Array<number | ScriptedReply>
   /**
    * HTTP statuses handed to successive `tokens` calls, same repeat-last rule as
    * `quoteStatuses`. A non-200 is the provider failing to answer, which must
    * not be mistaken for a miss.
    */
   tokenStatuses?: number[]
+  /**
+   * Holds every `tokens` reply until it settles, so a test can line up
+   * overlapping quotes behind one in-flight lookup.
+   */
+  tokenGate?: Promise<void>
   /** Seconds the rate-limit envelope asks the caller to wait. */
   retryAfter?: number
   /**
@@ -632,6 +721,7 @@ const makeScriptedPlugin = (script: Script): ScriptedRun => {
     orderError,
     orderStatuses = [200],
     tokenStatuses = [200],
+    tokenGate,
     retryAfter,
     orderOverrides = {},
     dexMetadata = {},
@@ -665,6 +755,9 @@ const makeScriptedPlugin = (script: Script): ScriptedRun => {
     }
   }
 
+  const transportFailure = (url: string): Error =>
+    new Error(`Native fetch: ${url}`)
+
   const scriptedFetch = async (
     url: string,
     opts: { method?: string; body?: string } = {}
@@ -682,8 +775,13 @@ const makeScriptedPlugin = (script: Script): ScriptedRun => {
 
     if (path.startsWith('tokens')) {
       run.tokenUrls.push(path)
+      await tokenGate
       const tokenStatus =
         tokenStatuses[Math.min(tokenCall++, tokenStatuses.length - 1)]
+      if (tokenStatus === TRANSPORT_FAILURE) throw transportFailure(url)
+      if (tokenStatus === 429) {
+        return reply(429, rateLimitReply(5, 'token', retryAfter))
+      }
       if (tokenStatus !== 200) return reply(tokenStatus, { message: 'nope' })
       const chain = /chain=([^&]*)/.exec(path)?.[1] ?? ''
       if (unservedChains.includes(chain)) {
@@ -717,13 +815,10 @@ const makeScriptedPlugin = (script: Script): ScriptedRun => {
       run.quoteUrls.push(path)
       const status =
         quoteStatuses[Math.min(quoteCall++, quoteStatuses.length - 1)]
+      if (typeof status === 'object') return reply(status.status, status.body)
+      if (status === TRANSPORT_FAILURE) throw transportFailure(url)
       if (status === 429) {
-        return reply(429, {
-          type: 'RATE_LIMIT_EXCEEDED',
-          limit: 5,
-          windowMs: 60000,
-          ...(retryAfter == null ? {} : { retryAfter })
-        })
+        return reply(429, rateLimitReply(5, 'quote', retryAfter))
       }
       return reply(200, { quotes })
     }
@@ -732,13 +827,13 @@ const makeScriptedPlugin = (script: Script): ScriptedRun => {
       run.orderBodies.push(opts.body ?? '')
       const orderStatus =
         orderStatuses[Math.min(orderCall++, orderStatuses.length - 1)]
+      if (typeof orderStatus === 'object') {
+        return reply(orderStatus.status, orderStatus.body)
+      }
+      if (orderStatus === TRANSPORT_FAILURE) throw transportFailure(url)
+      if (orderStatus === 503) return reply(503, PRICE_QUOTES_NOT_RETRIEVED)
       if (orderStatus === 429) {
-        return reply(429, {
-          type: 'RATE_LIMIT_EXCEEDED',
-          limit: 1,
-          windowMs: 60000,
-          ...(retryAfter == null ? {} : { retryAfter })
-        })
+        return reply(429, rateLimitReply(1, 'exchange', retryAfter))
       }
       if (orderStatus === 409) {
         // A fixed-rate route's static deposit address held by another live
@@ -780,6 +875,10 @@ const makeScriptedPlugin = (script: Script): ScriptedRun => {
       run.confirmBodies.push(opts.body ?? '')
       const confirmStatus =
         confirmStatuses[Math.min(confirmCall++, confirmStatuses.length - 1)]
+      if (confirmStatus === TRANSPORT_FAILURE) throw transportFailure(url)
+      if (confirmStatus === 429) {
+        return reply(429, rateLimitReply(1, 'confirm', retryAfter))
+      }
       return reply(confirmStatus, confirmStatus === 200 ? {} : 'confirm failed')
     }
 
@@ -1098,6 +1197,122 @@ describe('houdini offline behaviors', function () {
     ).equals(3)
   })
 
+  it('does not retry a dex confirmation once the rate limit is spent', async function () {
+    // The rate-limit retries already waited out their own windows, so a
+    // second confirmation attempt would only queue behind the same limit.
+    const run = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [dexQuote],
+      autobotStatuses: [503],
+      confirmStatuses: [429]
+    })
+    const quote = await quoteSonicToStellar(run)
+
+    await quote.approve()
+    const failures = run.warnings.filter(line => line.includes('confirmTx'))
+    expect(failures.length).equals(1)
+    expect(failures[0]).contains('rate limit')
+  })
+
+  it('does not hold a dex send open behind a long rate-limit window', async function () {
+    // The funds have already left by the time the confirmation runs, so a
+    // window of an hour fails the report to the log instead of hanging
+    // `approve` for the hour.
+    const run = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [dexQuote],
+      autobotStatuses: [503],
+      confirmStatuses: [429],
+      retryAfter: 3600
+    })
+    const quote = await quoteSonicToStellar(run)
+
+    const start = Date.now()
+    await quote.approve()
+    expect(Date.now() - start).is.lessThan(5000)
+    expect(run.confirmBodies.length).equals(1)
+    expect(run.warnings.join(' ')).contains('past the point of waiting')
+    const failures = run.warnings.filter(line => line.includes('confirmTx'))
+    expect(failures.length).equals(1)
+    expect(failures[0]).contains('rate limit')
+  })
+
+  it('waits out a per-minute window before reporting a dex send', async function () {
+    // The confirmation is the only link between the broadcast and the order,
+    // so Houdini's one-per-minute window is waited out rather than dropped.
+    // An hour-long window still fails at once (the test above).
+    expect(DEX_CONFIRM_RATE_LIMIT_WAIT_MS).is.greaterThan(
+      rateLimitDelayMs(0, 60)
+    )
+    expect(DEX_CONFIRM_RATE_LIMIT_WAIT_MS).is.lessThan(
+      rateLimitDelayMs(0, 3600)
+    )
+  })
+
+  it('spends one rate-limit budget across every dex confirmation attempt', async function () {
+    // A waited-out window followed by a 5xx used to hand the next attempt a
+    // fresh budget, so a slow API could hold `approve` open for minutes after
+    // the funds had left. The clock jumps by the whole budget halfway through
+    // the first one-second wait, so that wait spends it and the second
+    // attempt's 429 gives up instead of waiting again.
+    const run = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [dexQuote],
+      autobotStatuses: [503],
+      confirmStatuses: [429, 503, 429, 200],
+      retryAfter: 1
+    })
+    const quote = await quoteSonicToStellar(run)
+
+    const realNow = Date.now
+    let waitStartMs = 0
+    Date.now = () => {
+      const nowMs = realNow()
+      if (run.confirmBodies.length === 1 && waitStartMs === 0) {
+        waitStartMs = nowMs
+      }
+      const jumped = waitStartMs !== 0 && nowMs - waitStartMs > 500
+      return nowMs + (jumped ? DEX_CONFIRM_RATE_LIMIT_WAIT_MS : 0)
+    }
+    try {
+      await quote.approve()
+    } finally {
+      Date.now = realNow
+    }
+    expect(run.confirmBodies.length).equals(3)
+    const failures = run.warnings.filter(line => line.includes('confirmTx'))
+    expect(failures.length).equals(2)
+    expect(failures[1]).contains('rate limit')
+  })
+
+  it('waits out a dex rate limit however long the earlier attempts took', async function () {
+    // The budget used to be a deadline set before the first attempt, so time
+    // spent on requests ate into it and a per-minute window could no longer
+    // fit. The clock jumps to within a second of that old deadline before the
+    // first answer; the wait is still taken and the report still lands.
+    const run = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [dexQuote],
+      autobotStatuses: [503],
+      confirmStatuses: [429, 200],
+      retryAfter: 1
+    })
+    const quote = await quoteSonicToStellar(run)
+
+    const realNow = Date.now
+    Date.now = () =>
+      realNow() +
+      (run.confirmBodies.length >= 1 ? DEX_CONFIRM_RATE_LIMIT_WAIT_MS - 500 : 0)
+    try {
+      await quote.approve()
+    } finally {
+      Date.now = realNow
+    }
+    expect(run.confirmBodies.length).equals(2)
+    const failures = run.warnings.filter(line => line.includes('confirmTx'))
+    expect(failures.length).equals(0)
+  })
+
   it('does not retry a direct dex confirmation the provider refused', async function () {
     const run = makeScriptedPlugin({
       nativeAddress: '',
@@ -1109,6 +1324,63 @@ describe('houdini offline behaviors', function () {
 
     await quote.approve()
     expect(run.confirmBodies.length).equals(1)
+  })
+
+  it('retries a dex confirmation that never got an answer', async function () {
+    const run = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [dexQuote],
+      autobotStatuses: [503],
+      confirmStatuses: [TRANSPORT_FAILURE, 200]
+    })
+    const quote = await quoteSonicToStellar(run)
+
+    await quote.approve()
+    expect(run.confirmBodies.length).equals(2)
+  })
+
+  it('reports a dropped quote request without the request URL', async function () {
+    // On Android a request that never got an answer rejects with
+    // "Native fetch: <url>", which is meaningless to the user.
+    const run = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [privateQuote],
+      quoteStatuses: [TRANSPORT_FAILURE]
+    })
+    const error = await quoteSonicToStellar(run).then(
+      () => undefined,
+      (error: unknown) => error
+    )
+
+    expect(String(error)).contains(
+      'Houdini: the request did not complete, please try again'
+    )
+    expect(String(error)).does.not.contain('http')
+    // The URL still reaches the log, where support can use it:
+    const failures = run.warnings.filter(line => line.includes('Native fetch'))
+    expect(failures.length).equals(1)
+    expect(failures[0]).contains('quotes?amount=')
+  })
+
+  it('gives up on a rate-limited quote before the user stops waiting', async function () {
+    // The GUI stops waiting on a provider after 60s. Sleeping out a 60s window
+    // behind the quote call would leave the user with a timeout instead of
+    // the rate-limit message.
+    const start = Date.now()
+    const run = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [privateQuote],
+      quoteStatuses: [429],
+      retryAfter: 60
+    })
+    const error = await quoteSonicToStellar(run).then(
+      () => undefined,
+      (error: unknown) => error
+    )
+
+    expect(String(error)).contains('rate limit')
+    expect(Date.now() - start).is.lessThan(5000)
+    expect(run.quoteUrls.length).equals(1)
   })
 
   it('declines a dex route that needs a token approval first', async function () {
@@ -1494,6 +1766,32 @@ describe('houdini offline behaviors', function () {
     expect(run.orderBodies.length).equals(1)
   })
 
+  it('gives a max quote one rate-limit budget for both passes', async function () {
+    // The sizing pass and the real quote each got their own 45s budget, so a
+    // max quote could wait past the GUI's 60s provider timeout. The clock
+    // jumps 50s once the sizing pass has priced, so the real quote's 429
+    // gives up instead of waiting inside a budget of its own.
+    const run = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [privateQuote],
+      quoteStatuses: [200, 429, 200],
+      retryAfter: 1
+    })
+    const realNow = Date.now
+    Date.now = () => realNow() + (run.quoteUrls.length >= 1 ? 50000 : 0)
+    let error: unknown
+    try {
+      error = await quoteSonicToStellar(run, { quoteFor: 'max' }).then(
+        () => undefined,
+        (error: unknown) => error
+      )
+    } finally {
+      Date.now = realNow
+    }
+    expect(String(error)).contains('rate limit exceeded')
+    expect(run.quoteUrls.length).equals(2)
+  })
+
   it('sets skipChecks on the max probe, so EVM max swaps work', async function () {
     // The probe stands in the user's OWN from-chain address for the deposit
     // address that does not exist yet. An EVM engine compares the spend target
@@ -1568,6 +1866,21 @@ describe('houdini offline behaviors', function () {
       error = caught
     }
     expect(String(error)).contains('above the requested amount')
+  })
+
+  it('spends the requested amount when the deposit echoes it as a double', async function () {
+    // A max swap sends a wei-precise amount, and Houdini echoes it back as a
+    // double. The live echo reads one wei high (0.021056825373598827 for
+    // 0.021056825373598826), which is still the amount the request sent.
+    const requested = '21056825373598826'
+    const run = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [{ ...privateQuote, min: 0.01, max: 1000 }],
+      orderOverrides: { inAmount: WEI_PRECISE_ECHO }
+    })
+
+    const quote = await quoteSonicToStellar(run, { nativeAmount: requested })
+    expect(quote.fromNativeAmount).equals(requested)
   })
 
   it('accepts a numeric deposit tag and ignores a blank one', async function () {
@@ -1646,11 +1959,8 @@ describe('houdini offline behaviors', function () {
 
   it('falls through to the next route when a deposit address is in use', async function () {
     // A fixed-rate route's static deposit address can be held by another live
-    // order (409 STATIC_DEPOSIT_IN_USE). That is the one order failure worth
-    // retrying on a different route, and it is recognized by the envelope's
-    // machine-readable `code`, not by searching the raw body: a code that also
-    // appeared inside a human-readable message would match a substring test on
-    // a response that meant something else.
+    // order (409 STATIC_DEPOSIT_IN_USE), which says nothing about the next
+    // route.
     const run = makeScriptedPlugin({
       nativeAddress: '',
       quotes: [privateQuote, { ...privateQuote, quoteId: 'q-private-2' }],
@@ -1661,6 +1971,313 @@ describe('houdini offline behaviors', function () {
     expect(run.orderBodies.length).equals(2)
     expect(JSON.parse(run.orderBodies[0]).quoteId).equals('q-private')
     expect(JSON.parse(run.orderBodies[1]).quoteId).equals('q-private-2')
+  })
+
+  describe('when creating an order fails', function () {
+    const secondQuote: ScriptedQuote = {
+      ...privateQuote,
+      quoteId: 'q-private-2'
+    }
+    const thirdQuote: ScriptedQuote = {
+      ...privateQuote,
+      quoteId: 'q-private-3'
+    }
+    const threeRoutes = [privateQuote, secondQuote, thirdQuote]
+    const unpriced =
+      'Houdini: Could not retrieve price quotes. Try to use a different amount or a different pair. If using Private mode, try Semi-Private'
+
+    const quoteError = async (run: ScriptedRun): Promise<string> =>
+      await quoteSonicToStellar(run).then(
+        () => 'no error',
+        (error: unknown) => String(error)
+      )
+    const createdQuoteIds = (run: ScriptedRun): string[] =>
+      run.orderBodies.map(body => JSON.parse(body).quoteId)
+
+    it('takes the next route when Houdini cannot price one', async function () {
+      // Replays the live failure: candidate 1 answered 503 and candidate 2
+      // created fine a moment later.
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: threeRoutes,
+        orderStatuses: [503, 200]
+      })
+      await quoteSonicToStellar(run)
+      expect(createdQuoteIds(run)).deep.equals(['q-private', 'q-private-2'])
+    })
+
+    it('takes the next route when a create never got an answer', async function () {
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: threeRoutes,
+        orderStatuses: [TRANSPORT_FAILURE, 200]
+      })
+      await quoteSonicToStellar(run)
+      expect(createdQuoteIds(run)).deep.equals(['q-private', 'q-private-2'])
+    })
+
+    it('reports Houdini reason once every route failed', async function () {
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: threeRoutes,
+        orderStatuses: [503]
+      })
+      const error = await quoteError(run)
+      expect(error).equals(`Error: ${unpriced}`)
+      expect(error).does.not.contain('http')
+      expect(run.orderBodies.length).equals(3)
+    })
+
+    it('takes the next route after a rejection about the route', async function () {
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: threeRoutes,
+        orderStatuses: [
+          {
+            status: 400,
+            body: { code: 'BAD_REQUEST', message: 'Route is unavailable' }
+          },
+          200
+        ]
+      })
+      await quoteSonicToStellar(run)
+      expect(createdQuoteIds(run)).deep.equals(['q-private', 'q-private-2'])
+    })
+
+    it('reports a route rejection every route repeated', async function () {
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: threeRoutes,
+        orderStatuses: [
+          {
+            status: 400,
+            body: { code: 'BAD_REQUEST', message: 'Route is unavailable' }
+          }
+        ]
+      })
+      expect(await quoteError(run)).equals(
+        'Error: Houdini: Route is unavailable'
+      )
+      expect(run.orderBodies.length).equals(3)
+    })
+
+    it('takes the next route after an expired quote', async function () {
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: threeRoutes,
+        orderStatuses: [
+          {
+            status: 400,
+            body: {
+              code: 'VALIDATION_ERROR',
+              message: 'Validation Failed',
+              fields: { quoteId: { message: 'Quote has expired' } }
+            }
+          },
+          200
+        ]
+      })
+      await quoteSonicToStellar(run)
+      expect(createdQuoteIds(run)).deep.equals(['q-private', 'q-private-2'])
+    })
+
+    it('stops on a rejected payout address', async function () {
+      // The next route would get the same address and the same answer, and
+      // each try spends one of Houdini's one-per-minute order creates.
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: threeRoutes,
+        orderStatuses: [
+          {
+            status: 400,
+            body: {
+              code: 'ADDRESS_TO_IN_DEPOSIT_LOG',
+              message: 'The payout address was used as a deposit address'
+            }
+          },
+          200
+        ]
+      })
+      expect(await quoteError(run)).equals(
+        'Error: Houdini: The payout address was used as a deposit address'
+      )
+      expect(run.orderBodies.length).equals(1)
+    })
+
+    it('stops on a validation failure that names the request', async function () {
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: threeRoutes,
+        orderStatuses: [
+          {
+            status: 400,
+            body: {
+              code: 'VALIDATION_ERROR',
+              message: 'Validation Failed',
+              fields: {
+                'body.refundAddress': { message: 'Invalid refund address' }
+              }
+            }
+          },
+          200
+        ]
+      })
+      expect(await quoteError(run)).equals(
+        'Error: Houdini: Invalid refund address'
+      )
+      expect(run.orderBodies.length).equals(1)
+    })
+
+    it('stops on rejected credentials', async function () {
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: threeRoutes,
+        orderStatuses: [
+          { status: 401, body: { message: 'Invalid API key' } },
+          200
+        ]
+      })
+      expect(await quoteError(run)).equals('Error: Houdini: Invalid API key')
+      expect(run.orderBodies.length).equals(1)
+    })
+
+    it('stops when Houdini cannot create the refund leg', async function () {
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: threeRoutes,
+        orderStatuses: [
+          {
+            status: 500,
+            body: {
+              code: 'UNABLE_TO_CREATE_REFUND_LEG',
+              message: 'Unable to create the refund leg'
+            }
+          },
+          200
+        ]
+      })
+      expect(await quoteError(run)).equals(
+        'Error: Houdini: Unable to create the refund leg'
+      )
+      expect(run.orderBodies.length).equals(1)
+    })
+
+    it('reports the earlier reason when the rate limit runs out', async function () {
+      // The next route would queue behind the same one-per-minute limit, and
+      // what Houdini said about the first route tells the user more.
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: threeRoutes,
+        orderStatuses: [503, 429],
+        retryAfter: 60
+      })
+      expect(await quoteError(run)).equals(`Error: ${unpriced}`)
+      expect(run.orderBodies.length).equals(2)
+    })
+
+    it('prefers Houdini reason over a dropped request', async function () {
+      const dropFirst = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: [privateQuote, secondQuote],
+        orderStatuses: [TRANSPORT_FAILURE, 503]
+      })
+      expect(await quoteError(dropFirst)).equals(`Error: ${unpriced}`)
+
+      const dropLast = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: [privateQuote, secondQuote],
+        orderStatuses: [503, TRANSPORT_FAILURE]
+      })
+      expect(await quoteError(dropLast)).equals(`Error: ${unpriced}`)
+    })
+
+    it('reports a reply that is not Houdini envelope by status alone', async function () {
+      // A proxy error page means nothing to the user, so it goes to the log.
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: threeRoutes,
+        orderStatuses: [
+          { status: 502, body: '<html><h1>502 Bad Gateway</h1></html>' }
+        ]
+      })
+      expect(await quoteError(run)).equals(
+        'Error: Houdini exchange failed (502)'
+      )
+      const logged = run.warnings.filter(line => line.includes('Bad Gateway'))
+      expect(logged.length).equals(3)
+    })
+
+    it('keeps Houdini reason over a later proxy error', async function () {
+      // A status line for a body that was not Houdini's envelope is this
+      // plugin's own wording, so it must not bury what Houdini said.
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: threeRoutes,
+        orderStatuses: [
+          503,
+          { status: 502, body: '<html><h1>502 Bad Gateway</h1></html>' }
+        ]
+      })
+      expect(await quoteError(run)).equals(`Error: ${unpriced}`)
+      expect(run.orderBodies.length).equals(3)
+    })
+
+    it('takes a dex route after a standard one fails', async function () {
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: [standardQuote, dexQuote],
+        orderStatuses: [503, 200]
+      })
+      await quoteSonicToStellar(run)
+      expect(createdQuoteIds(run)).deep.equals(['q-standard', 'q-dex'])
+      expect(capture.depositAddress).equals(DEX_ROUTER)
+    })
+
+    it('takes the next dex route after one fails', async function () {
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: [dexQuote, { ...dexQuote, quoteId: 'q-dex-2', amountOut: 160 }],
+        orderStatuses: [503, 200]
+      })
+      await quoteSonicToStellar(run)
+      expect(createdQuoteIds(run)).deep.equals(['q-dex', 'q-dex-2'])
+    })
+
+    it('stops on a rejected dex source address', async function () {
+      // Every dex route sends the same `addressFrom`, so the next one would
+      // draw the same rejection and spend another order create.
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: [dexQuote, { ...dexQuote, quoteId: 'q-dex-2', amountOut: 160 }],
+        orderStatuses: [
+          {
+            status: 400,
+            body: {
+              code: 'VALIDATION_ERROR',
+              message: 'Validation Failed',
+              fields: {
+                'body.addressFrom': { message: 'Invalid source address' }
+              }
+            }
+          },
+          200
+        ]
+      })
+      expect(await quoteError(run)).equals(
+        'Error: Houdini: Invalid source address'
+      )
+      expect(run.orderBodies.length).equals(1)
+    })
+
+    it('prefers Houdini reason over an unsignable dex route', async function () {
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: [standardQuote, dexQuote],
+        orderStatuses: [503, 200],
+        dexMetadata: { offChain: true }
+      })
+      expect(await quoteError(run)).equals(`Error: ${unpriced}`)
+    })
   })
 
   it('bounds a reverse quote deposit by the route from-side ceiling', async function () {
@@ -1797,6 +2414,93 @@ describe('houdini offline behaviors', function () {
     expect(sonicLookups.length).equals(1)
   })
 
+  it('lets a later quote outwait a lookup an earlier quote gave up on', async function () {
+    // Two overlapping quotes share one in-flight token lookup. The second
+    // starts 10s after the first, so a 40s rate-limit window outlasts the
+    // first quote's budget but not the second's, which makes its own call
+    // instead of failing on the first quote's deadline.
+    let openGate = (): void => {}
+    const tokenGate = new Promise<void>(resolve => {
+      openGate = resolve
+    })
+    const run = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [privateQuote],
+      tokenStatuses: [429, 200],
+      tokenGate,
+      retryAfter: 40
+    })
+    const until = async (done: () => boolean): Promise<void> => {
+      for (let i = 0; i < 200 && !done(); ++i) await snooze(5)
+    }
+    const realNow = Date.now
+    let offsetMs = 0
+    Date.now = () => realNow() + offsetMs
+    try {
+      const first = quoteSonicToStellar(run).then(
+        () => 'no error',
+        (error: unknown) => String(error)
+      )
+      await until(() => run.tokenUrls.length === 2)
+      offsetMs = 10000
+      const second = quoteSonicToStellar(run)
+      await snooze(50)
+      expect(run.tokenUrls.length).equals(2)
+      openGate()
+
+      expect(await first).contains('rate limit exceeded')
+      expect((await second).request.quoteFor).equals('from')
+    } finally {
+      Date.now = realNow
+    }
+    const sonicLookups = run.tokenUrls.filter(url => url.includes('sonic'))
+    expect(sonicLookups.length).equals(2)
+  })
+
+  it('shares one replacement lookup among the quotes that outwait it', async function () {
+    // Two later quotes both outlast the window the first quote gave up on.
+    // Each started its own replacement lookup, which spent an extra call
+    // against an API that was already rate limiting. The second joins the
+    // replacement the first one started.
+    let openGate = (): void => {}
+    const tokenGate = new Promise<void>(resolve => {
+      openGate = resolve
+    })
+    const run = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [privateQuote],
+      tokenStatuses: [429, 200],
+      tokenGate,
+      retryAfter: 40
+    })
+    const until = async (done: () => boolean): Promise<void> => {
+      for (let i = 0; i < 200 && !done(); ++i) await snooze(5)
+    }
+    const realNow = Date.now
+    let offsetMs = 0
+    Date.now = () => realNow() + offsetMs
+    try {
+      const first = quoteSonicToStellar(run).then(
+        () => 'no error',
+        (error: unknown) => String(error)
+      )
+      await until(() => run.tokenUrls.length === 2)
+      offsetMs = 10000
+      const second = quoteSonicToStellar(run)
+      const third = quoteSonicToStellar(run)
+      await snooze(50)
+      openGate()
+
+      expect(await first).contains('rate limit exceeded')
+      expect((await second).request.quoteFor).equals('from')
+      expect((await third).request.quoteFor).equals('from')
+    } finally {
+      Date.now = realNow
+    }
+    const sonicLookups = run.tokenUrls.filter(url => url.includes('sonic'))
+    expect(sonicLookups.length).equals(2)
+  })
+
   it('blames the provider when a lookup fails, not the pair', async function () {
     // Returning a miss on a failed lookup would be indistinguishable from the
     // provider answering "no such token", so a bad minute at the API would
@@ -1813,7 +2517,7 @@ describe('houdini offline behaviors', function () {
 
     expect(error == null).equals(false)
     expect(String(error)).does.not.contain('SwapCurrencyError')
-    expect(String(error)).contains('503')
+    expect(String(error)).equals('Error: Houdini: nope (503)')
   })
 
   it('reports a floating rate on a forward quote and a fixed one on a reverse quote', async function () {
@@ -1912,6 +2616,27 @@ describe('houdini offline behaviors', function () {
       expect(action.privacy).equals(privacy === 'required')
       expect(action).not.to.have.property('payoutWalletId')
     }
+  })
+
+  it('fails at once when the daily quote budget is spent', async function () {
+    // Replays the live reply. The daily budget reports a `retryAfter` of most of a day. Retrying it
+    // on a short backoff spends three more calls and seven seconds of the
+    // user's wait on an answer that cannot change.
+    const start = Date.now()
+    const run = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [privateQuote],
+      quoteStatuses: [DAILY_QUOTE_BUDGET_SPENT]
+    })
+    const error = await quoteSonicToStellar(run).then(
+      () => undefined,
+      (error: unknown) => error
+    )
+
+    expect(String(error)).contains('rate limit exceeded')
+    expect(Date.now() - start).is.lessThan(1000)
+    expect(run.quoteUrls.length).equals(1)
+    expect(run.warnings.join(' ')).contains('past the point of waiting')
   })
 
   it('retries a rate-limited call behind the window the API reports', async function () {
