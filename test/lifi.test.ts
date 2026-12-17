@@ -9,6 +9,17 @@ import {
 import { describe, it } from 'mocha'
 
 import { makeLifiPlugin } from '../src/swap/defi/lifi'
+import { DEFAULT_INFO_SERVERS } from '../src/util/edgeServers'
+import {
+  assertInfoCachedPerList,
+  EXAMPLE_INFO,
+  exampleServerOptions,
+  makeFakeResponse,
+  makePluginOptions,
+  makeRecordingFetch,
+  quoteOriginOf,
+  runQuote
+} from './fakeEdgeServers'
 import lifiSolanaQuotes from './lifiSolanaQuotes.json'
 
 const SOLANA_ADDRESS = '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU'
@@ -79,21 +90,15 @@ const makeFakeWallet = (opts: FakeWalletOpts): EdgeCurrencyWallet => {
 }
 
 /** Plugin options whose LI.FI quote endpoint answers with `quote`. */
-const makeOpts = (quote: unknown): EdgeCorePluginOptions => {
-  const fetch = async (uri: string): Promise<unknown> => {
-    if (uri.includes('/v1/quote?')) {
-      return { ok: true, status: 200, json: async () => quote }
-    }
-    // The info server: the plugin falls back to its defaults.
-    return { ok: false, status: 404, text: async () => 'not found' }
-  }
-  const log = Object.assign(() => {}, { warn: () => {}, error: () => {} })
-  return ({
-    initOptions: {},
-    io: { fetch },
-    log
-  } as unknown) as EdgeCorePluginOptions
-}
+const makeOpts = (quote: unknown): EdgeCorePluginOptions =>
+  makePluginOptions(
+    // Anything else, the info server included, answers 404, and the plugin
+    // falls back to its defaults:
+    makeRecordingFetch(uri =>
+      uri.includes('/v1/quote?') ? makeFakeResponse(200, quote) : undefined
+    ).fetch,
+    {}
+  )
 
 describe('lifi swaps from a Solana source', function () {
   const { solToPol, usdcToBaseUsdc } = lifiSolanaQuotes
@@ -178,5 +183,56 @@ describe('lifi swaps from a Solana source', function () {
       unsignedTx: usdcToBaseUsdc.transactionRequest.data
     })
     assert.equal(quote.toNativeAmount, usdcToBaseUsdc.estimate.toAmount)
+  })
+})
+
+/** SOL to POL: lifi maps no bitcoin, so its server tests start on Solana. */
+const makeSolToPolRequest = (): EdgeSwapRequest => ({
+  fromWallet: makeFakeWallet({
+    address: SOLANA_ADDRESS,
+    currencyCode: 'SOL',
+    pluginId: 'solana'
+  }),
+  fromTokenId: null,
+  toWallet: makeFakeWallet({
+    address: EVM_ADDRESS,
+    currencyCode: 'POL',
+    pluginId: 'polygon'
+  }),
+  toTokenId: null,
+  nativeAmount: '1000000000',
+  quoteFor: 'from'
+})
+
+describe('lifi reads its info servers from init options', function () {
+  it('asks the example info server', async function () {
+    assert.equal(
+      await quoteOriginOf(
+        makeLifiPlugin,
+        exampleServerOptions,
+        'v1/exchangeInfo/',
+        makeSolToPolRequest()
+      ),
+      EXAMPLE_INFO
+    )
+  })
+
+  it('asks a production info server without the option', async function () {
+    assert.include(
+      DEFAULT_INFO_SERVERS,
+      await quoteOriginOf(
+        makeLifiPlugin,
+        {},
+        'v1/exchangeInfo/',
+        makeSolToPolRequest()
+      )
+    )
+  })
+
+  it('keeps one exchange info per info server list', async function () {
+    await assertInfoCachedPerList(
+      async opts => await runQuote(makeLifiPlugin(opts), makeSolToPolRequest()),
+      'lifi-cache-test'
+    )
   })
 })

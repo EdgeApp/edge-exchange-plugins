@@ -9,6 +9,7 @@ import {
   SwapCurrencyError
 } from 'edge-core-js/types'
 
+import { edgeServersOf, makeInfoCache } from '../../util/edgeServers'
 import { PluginEnvironment } from '../../util/makeSwapPlugin'
 import { makeSwapPluginQuote, SwapOrder } from '../../util/swapHelpers'
 import {
@@ -58,8 +59,7 @@ const asExchangeInfo = asObject({
 
 type ExchangeInfo = ReturnType<typeof asExchangeInfo>
 
-let exchangeInfo: ExchangeInfo | undefined
-let exchangeInfoLastUpdate: number = 0
+const exchangeInfoCache = makeInfoCache<ExchangeInfo>()
 
 const fetchSwapQuoteInner = async (
   env: PluginEnvironment,
@@ -68,6 +68,7 @@ const fetchSwapQuoteInner = async (
   const { io, log, swapInfo } = env
   const { fetchCors = io.fetch } = io
   const { appId } = asInitOptions(env.initOptions)
+  const { infoServers } = edgeServersOf(env.initOptions, log)
 
   const {
     fromTokenId,
@@ -104,19 +105,21 @@ const fetchSwapQuoteInner = async (
   // Grab addresses:
   const toAddress = await getAddress(toWallet)
 
+  const cachedInfo = exchangeInfoCache(infoServers, appId)
+
   const now = Date.now()
   if (
-    now - exchangeInfoLastUpdate > EXCHANGE_INFO_UPDATE_FREQ_MS ||
-    exchangeInfo == null
+    now - cachedInfo.lastUpdate > EXCHANGE_INFO_UPDATE_FREQ_MS ||
+    cachedInfo.info == null
   ) {
     try {
       const exchangeInfoResponse = await promiseWithTimeout(
-        fetchInfo(fetchCors, `v1/exchangeInfo/${appId}`)
+        fetchInfo(fetchCors, infoServers, `v1/exchangeInfo/${appId}`)
       )
 
       if (exchangeInfoResponse.ok === true) {
-        exchangeInfo = asExchangeInfo(await exchangeInfoResponse.json())
-        exchangeInfoLastUpdate = now
+        cachedInfo.info = asExchangeInfo(await exchangeInfoResponse.json())
+        cachedInfo.lastUpdate = now
       } else {
         // Error is ok. We just use defaults
         log('Error getting info server exchangeInfo. Using defaults...')
