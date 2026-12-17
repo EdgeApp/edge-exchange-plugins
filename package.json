@@ -58,7 +58,7 @@
     "xrpl": "^2.10.0"
   },
   "devDependencies": {
-    "@edge.app/mason-types": "2.8.0",
+    "@edge.app/mason-types": "2.9.1",
     "@types/chai": "^4.2.9",
     "@types/mocha": "^7.0.1",
     "@types/node": "^16.11.18",
