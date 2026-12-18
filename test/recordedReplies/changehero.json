@@ -1,0 +1,151 @@
+{
+  "currencies": {
+    "status": 200,
+    "body": {
+      "jsonrpc": "2.0",
+      "id": "one",
+      "result": [
+        {
+          "name": "BTC",
+          "publicTicker": "BTC",
+          "fullName": "Bitcoin",
+          "enabled": true,
+          "fixRateEnabled": true,
+          "extraIdName": null,
+          "addressUrl": "https://mempool.space/address/$$",
+          "transactionUrl": "https://mempool.space/tx/$$",
+          "image": "https://pretty-picture-g2.s3.eu-central-1.amazonaws.com/btc_607160f243_2f3129064d.svg",
+          "fixedTime": 600000,
+          "inboundEnabled": true,
+          "outboundEnabled": true,
+          "payinConfirmations": 1,
+          "enabledFrom": true,
+          "enabledTo": true,
+          "isStable": false,
+          "protocol": "BTC",
+          "blockchain": "bitcoin",
+          "contractAddress": null,
+          "precision": 8,
+          "rateUsd": "45018.63285936339",
+          "chain": "bitcoin"
+        },
+        {
+          "name": "ETH",
+          "publicTicker": "ETH",
+          "fullName": "Ethereum",
+          "enabled": true,
+          "fixRateEnabled": true,
+          "extraIdName": null,
+          "addressUrl": "https://etherscan.io/address/$$",
+          "transactionUrl": "https://etherscan.io/tx/$$",
+          "image": "https://pretty-picture-g2.s3.eu-central-1.amazonaws.com/eth_0256f3e38a_ad4a76fcb7.svg",
+          "fixedTime": 600000,
+          "inboundEnabled": true,
+          "outboundEnabled": true,
+          "payinConfirmations": 10,
+          "enabledFrom": true,
+          "enabledTo": true,
+          "isStable": false,
+          "protocol": "ERC20",
+          "blockchain": "ethereum",
+          "contractAddress": null,
+          "precision": 18,
+          "rateUsd": "1481.1725190749185",
+          "chain": "ethereum"
+        }
+      ]
+    }
+  },
+  "rateBtcToEth": {
+    "status": 200,
+    "body": {
+      "jsonrpc": "2.0",
+      "id": "one",
+      "result": [
+        {
+          "id": "rate-1",
+          "result": "30.0949837792342265",
+          "from": "BTC",
+          "to": "ETH",
+          "min": "0.0007766444",
+          "max": "3.0888257279999998",
+          "minFrom": "0.0007766444",
+          "maxFrom": "3.0888257279999998",
+          "minTo": "0.02374432305",
+          "maxTo": "94.4345648160000195",
+          "expiresIn": 85,
+          "chainFrom": "bitcoin",
+          "chainTo": "ethereum"
+        }
+      ]
+    }
+  },
+  "rateUnsupportedPair": {
+    "status": 500,
+    "body": {
+      "jsonrpc": "2.0",
+      "id": "one",
+      "error": {
+        "code": -32605,
+        "message": "Invalid <from> or <to>, or their <chains> currency"
+      }
+    }
+  },
+  "orderWholeBalance": {
+    "status": 200,
+    "body": {
+      "jsonrpc": "2.0",
+      "id": "one",
+      "result": {
+        "id": "order-1",
+        "status": "new",
+        "amountExpectedFrom": "0.02",
+        "amountExpectedTo": "0.601899675584684",
+        "payinAddress": "bc1qchangeherodepositaddress000000000000000",
+        "payinExtraId": null,
+        "currencyFrom": "BTC",
+        "currencyTo": "ETH",
+        "payoutAddress": "0x9A5c4A9F9E6f3fC7f8E1B8B0C9d5e6A7B8C9d0E1",
+        "payoutExtraId": null
+      }
+    }
+  },
+  "orderMax": {
+    "status": 200,
+    "body": {
+      "jsonrpc": "2.0",
+      "id": "one",
+      "result": {
+        "id": "order-1",
+        "status": "new",
+        "amountExpectedFrom": "0.019985",
+        "amountExpectedTo": "0.60144825",
+        "payinAddress": "bc1qchangeherodepositaddress000000000000000",
+        "payinExtraId": null,
+        "currencyFrom": "BTC",
+        "currencyTo": "ETH",
+        "payoutAddress": "0x9A5c4A9F9E6f3fC7f8E1B8B0C9d5e6A7B8C9d0E1",
+        "payoutExtraId": null
+      }
+    }
+  },
+  "orderTo": {
+    "status": 200,
+    "body": {
+      "jsonrpc": "2.0",
+      "id": "one",
+      "result": {
+        "id": "order-1",
+        "status": "new",
+        "amountExpectedFrom": "0.00664564",
+        "amountExpectedTo": "0.2",
+        "payinAddress": "bc1qchangeherodepositaddress000000000000000",
+        "payinExtraId": null,
+        "currencyFrom": "BTC",
+        "currencyTo": "ETH",
+        "payoutAddress": "0x9A5c4A9F9E6f3fC7f8E1B8B0C9d5e6A7B8C9d0E1",
+        "payoutExtraId": null
+      }
+    }
+  }
+}

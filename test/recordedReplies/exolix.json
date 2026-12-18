@@ -1,0 +1,55 @@
+{
+  "rateFrom": {
+    "status": 200,
+    "body": {
+      "fromAmount": 0.01,
+      "toAmount": 0.288541,
+      "rate": 28.85410064,
+      "message": null,
+      "minAmount": 0.0010875,
+      "withdrawMin": 0.000010649840712,
+      "maxAmount": 10,
+      "priceImpact": "0"
+    }
+  },
+  "rateTo": {
+    "status": 200,
+    "body": {
+      "fromAmount": 0.00693152,
+      "toAmount": 0.2,
+      "rate": 28.85370063,
+      "message": null,
+      "minAmount": 0.00108752,
+      "withdrawMin": 0.03137898,
+      "maxAmount": 10,
+      "priceImpact": "0",
+      "withdrawMax": 288.5370063
+    }
+  },
+  "rateUnknownPair": {
+    "status": 422,
+    "body": {
+      "error": "Such exchange pair is not available"
+    }
+  },
+  "orderFrom": {
+    "status": 200,
+    "body": {
+      "id": "order-1",
+      "amount": 0.01,
+      "amountTo": 0.288541,
+      "depositAddress": "bc1qexolixdepositaddress0000000000000000000",
+      "depositExtraId": null
+    }
+  },
+  "orderTo": {
+    "status": 200,
+    "body": {
+      "id": "order-1",
+      "amount": 0.00693152,
+      "amountTo": 0.2,
+      "depositAddress": "bc1qexolixdepositaddress0000000000000000000",
+      "depositExtraId": null
+    }
+  }
+}

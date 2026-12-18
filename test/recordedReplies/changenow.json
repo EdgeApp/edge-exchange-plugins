@@ -1,0 +1,158 @@
+{
+  "currencies": {
+    "status": 200,
+    "body": [
+      {
+        "ticker": "btc",
+        "name": "Bitcoin",
+        "image": "https://content-api.changenow.io/uploads/btc_1_527dc9ec3c.svg",
+        "hasExternalId": false,
+        "isExtraIdSupported": false,
+        "isFiat": false,
+        "featured": true,
+        "isStable": false,
+        "supportsFixedRate": true,
+        "network": "btc",
+        "tokenContract": null,
+        "buy": true,
+        "sell": true,
+        "legacyTicker": "btc"
+      },
+      {
+        "ticker": "eth",
+        "name": "Ethereum",
+        "image": "https://content-api.changenow.io/uploads/eth_f4ebb54ec0.svg",
+        "hasExternalId": false,
+        "isExtraIdSupported": false,
+        "isFiat": false,
+        "featured": true,
+        "isStable": false,
+        "supportsFixedRate": true,
+        "network": "eth",
+        "tokenContract": null,
+        "buy": true,
+        "sell": true,
+        "legacyTicker": "eth"
+      },
+      {
+        "ticker": "pls",
+        "name": "Pulsechain (PLS)",
+        "image": "https://content-api.changenow.io/uploads/pls_d4b2cd1fc7.svg",
+        "hasExternalId": false,
+        "isExtraIdSupported": false,
+        "isFiat": false,
+        "featured": false,
+        "isStable": false,
+        "supportsFixedRate": false,
+        "network": "pulse",
+        "tokenContract": null,
+        "buy": true,
+        "sell": true,
+        "legacyTicker": "pls"
+      }
+    ]
+  },
+  "rangeBtcToEthFixedRate": {
+    "status": 200,
+    "body": {
+      "fromCurrency": "btc",
+      "fromNetwork": "btc",
+      "toCurrency": "eth",
+      "toNetwork": "eth",
+      "flow": "fixed-rate",
+      "maxAmount": 6.6500192,
+      "minAmount": 0.0001146
+    }
+  },
+  "rangeBtcToEthStandard": {
+    "status": 200,
+    "body": {
+      "fromCurrency": "btc",
+      "fromNetwork": "btc",
+      "toCurrency": "eth",
+      "toNetwork": "eth",
+      "flow": "standard",
+      "maxAmount": null,
+      "minAmount": 0.0000197
+    }
+  },
+  "rangeNoFixedRate": {
+    "status": 400,
+    "body": {
+      "error": "not_valid_params",
+      "message": "Pair is not available now on Fixed-rate flow"
+    }
+  },
+  "rangeBtcToPlsStandard": {
+    "status": 200,
+    "body": {
+      "fromCurrency": "btc",
+      "fromNetwork": "btc",
+      "toCurrency": "pls",
+      "toNetwork": "pulse",
+      "flow": "standard",
+      "maxAmount": 0.0007893,
+      "minAmount": 0.0000176
+    }
+  },
+  "estimateBtcToEthFixedRate": {
+    "status": 200,
+    "body": {
+      "fromCurrency": "btc",
+      "fromNetwork": "btc",
+      "toCurrency": "eth",
+      "toNetwork": "eth",
+      "flow": "fixed-rate",
+      "type": "direct",
+      "rateId": "rate-1",
+      "validUntil": "2026-12-18T15:54:46.056Z",
+      "transactionSpeedForecast": null,
+      "warningMessage": null,
+      "depositFee": 0.0000121,
+      "withdrawalFee": 0.00006,
+      "userId": null,
+      "fromAmount": 0.01,
+      "toAmount": 0.29850033
+    }
+  },
+  "estimateBtcToPlsStandard": {
+    "status": 200,
+    "body": {
+      "fromCurrency": "btc",
+      "fromNetwork": "btc",
+      "toCurrency": "pls",
+      "toNetwork": "pulse",
+      "flow": "standard",
+      "type": "direct",
+      "rateId": null,
+      "validUntil": null,
+      "transactionSpeedForecast": "1-15",
+      "warningMessage": null,
+      "depositFee": 0.0000056,
+      "withdrawalFee": 9000,
+      "userId": null,
+      "fromAmount": 0.0005,
+      "toAmount": 4182293.047755
+    }
+  },
+  "orderBtcToEth": {
+    "status": 200,
+    "body": {
+      "id": "order-1",
+      "fromAmount": 0.0001146,
+      "toAmount": 0.00336081,
+      "payinAddress": "bc1qchangenowdepositaddress0000000000000000",
+      "payinExtraId": null
+    }
+  },
+  "orderBtcToPls": {
+    "status": 200,
+    "body": {
+      "id": "order-1",
+      "fromAmount": 0.0005,
+      "toAmount": 4182293.047755,
+      "payinAddress": "bc1qchangenowdepositaddress0000000000000000",
+      "payinExtraId": null
+    }
+  }
+}
