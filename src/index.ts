@@ -14,6 +14,7 @@ import { makeNymPlugin } from './swap/central/nym'
 import { makeSideshiftPlugin } from './swap/central/sideshift'
 import { makeSwapterPlugin } from './swap/central/swapter'
 import { makeSwapuzPlugin } from './swap/central/swapuz'
+import { makeTheChangePlugin } from './swap/central/thechange'
 import { makeXgramPlugin } from './swap/central/xgram'
 import { make0xGaslessPlugin } from './swap/defi/0x/0xGasless'
 import { makeBridgelessPlugin } from './swap/defi/bridgeless'
@@ -53,6 +54,7 @@ const plugins = {
   mptradedefi: makeMpTradeDefiPlugin,
   swapter: makeSwapterPlugin,
   swapuz: makeSwapuzPlugin,
+  thechange: makeTheChangePlugin,
   mayaprotocol: makeMayaProtocolPlugin,
   thorchain: makeThorchainPlugin,
   swapkit: makeSwapKitPlugin,

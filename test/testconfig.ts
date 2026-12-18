@@ -128,6 +128,11 @@ export const asTestConfig = asObject({
       apiKey: asOptional(asString, '')
     }).withRest
   ),
+  THECHANGE_INIT: asCorePluginInit(
+    asObject({
+      apiKey: asOptional(asString, '')
+    }).withRest
+  ),
   THORCHAIN_INIT: asCorePluginInit(
     asObject({
       affiliateFeeBasis: asOptional(asString, '50'),
