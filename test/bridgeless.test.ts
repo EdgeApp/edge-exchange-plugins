@@ -1,13 +1,30 @@
+import { add } from 'biggystring'
 import { assert } from 'chai'
 import {
   asMaybeSwapAboveLimitError,
   asMaybeSwapBelowLimitError,
+  EdgeCurrencyWallet,
+  EdgeSwapQuote,
+  EdgeSwapRequest,
   SwapAboveLimitError,
   SwapBelowLimitError
 } from 'edge-core-js/types'
-import { describe, it } from 'mocha'
+import { afterEach, describe, it } from 'mocha'
 
-import { getBridgelessAmounts } from '../src/swap/defi/bridgeless'
+import {
+  getBridgelessAmounts,
+  makeBridgelessPlugin
+} from '../src/swap/defi/bridgeless'
+import { BTC_ADDRESS, makeFakeWallet } from './fakeSwapWallets'
+import {
+  assertNoUnexpectedRequests,
+  getQuoteError,
+  makeFakeFetch,
+  makeFakeOpts,
+  ReplyRoute
+} from './recordedReplies'
+// Recorded on 2026-12-18:
+import bridgelessReplies from './recordedReplies/bridgeless.json'
 
 // Limits as returned by the live /cosmos/bridge/tokens endpoint:
 const usdt = {
@@ -258,6 +275,136 @@ describe('getBridgelessAmounts', function () {
         nativeAmount: '1000000000000'
       })
       assert.equal(amounts.fromAmount, '1000000000000')
+    }
+  })
+})
+
+// Bitcoin wrapped on Zano, by its Zano asset id:
+const BTCX_TOKEN_ID =
+  '040a180aca4194a158c17945dd115db42086f6f074c1f77838621a4927fffa91'
+
+const bridgelessRoute: ReplyRoute = uri => {
+  if (uri.endsWith('/chains/0')) return bridgelessReplies.chainBitcoin
+  if (uri.endsWith('/chains/2')) return bridgelessReplies.chainZano
+  if (uri.endsWith('/tokens')) return bridgelessReplies.tokens
+}
+
+const makeBitcoinWallet = (
+  balance: string = '0',
+  networkFee?: string
+): EdgeCurrencyWallet =>
+  makeFakeWallet('bitcoin', 'BTC', BTC_ADDRESS, '100000000', {
+    balances: new Map([[null, balance]]),
+    networkFee
+  })
+
+const makeZanoWallet = (btcxBalance: string = '0'): EdgeCurrencyWallet =>
+  makeFakeWallet(
+    'zano',
+    'ZANO',
+    // The bridge's own address, since the plugin decodes the payout address:
+    bridgelessReplies.chainZano.body.chain.bridge_address,
+    '1000000000000',
+    {
+      balances: new Map([[BTCX_TOKEN_ID, btcxBalance]]),
+      tokens: {
+        [BTCX_TOKEN_ID]: {
+          currencyCode: 'BTCx',
+          denominations: [{ name: 'BTCx', multiplier: '100000000' }],
+          displayName: 'Bitcoin',
+          networkLocation: { contractAddress: BTCX_TOKEN_ID }
+        }
+      }
+    }
+  )
+
+const makeBtcToBtcxRequest = (
+  quoteFor: 'from' | 'to',
+  nativeAmount: string
+): EdgeSwapRequest => ({
+  fromWallet: makeBitcoinWallet(),
+  fromTokenId: null,
+  toWallet: makeZanoWallet(),
+  toTokenId: BTCX_TOKEN_ID,
+  nativeAmount,
+  quoteFor
+})
+
+const fetchBridgelessQuote = async (
+  request: EdgeSwapRequest
+): Promise<EdgeSwapQuote> =>
+  await makeBridgelessPlugin(
+    makeFakeOpts(makeFakeFetch(bridgelessRoute), {})
+  ).fetchSwapQuote(request, undefined, { infoPayload: {} })
+
+describe('bridgeless', function () {
+  afterEach(assertNoUnexpectedRequests)
+
+  it('#779627 quotes MAX from BTC to BTCx for the balance less the fee', async function () {
+    const quote = await fetchBridgelessQuote({
+      ...makeBtcToBtcxRequest('from', '0'),
+      fromWallet: makeBitcoinWallet('50000000', '1500'),
+      quoteFor: 'max'
+    })
+    assert.equal(quote.fromNativeAmount, '49998500')
+    assert.equal(quote.toNativeAmount, '49848505')
+    assert.equal(
+      add(quote.fromNativeAmount, quote.networkFee.nativeAmount),
+      '50000000'
+    )
+  })
+
+  it('#779642 quotes MAX from BTCx to BTC for the whole balance', async function () {
+    const quote = await fetchBridgelessQuote({
+      fromWallet: makeZanoWallet('20000'),
+      fromTokenId: BTCX_TOKEN_ID,
+      toWallet: makeBitcoinWallet(),
+      toTokenId: null,
+      nativeAmount: '0',
+      quoteFor: 'max'
+    })
+    assert.equal(quote.fromNativeAmount, '20000')
+    // Above the 18180 minimum:
+    assert.equal(quote.toNativeAmount, '19940')
+  })
+
+  it('#790081 reports the exact limits from either amount field', async function () {
+    const above = [
+      { quoteFor: 'from', nativeAmount: '99000001', nativeMax: '99000000' },
+      { quoteFor: 'to', nativeAmount: '98703001', nativeMax: '98703000' }
+    ] as const
+    for (const { quoteFor, nativeAmount, nativeMax } of above) {
+      const error = await getQuoteError(
+        fetchBridgelessQuote(makeBtcToBtcxRequest(quoteFor, nativeAmount))
+      )
+      const limitError = asMaybeSwapAboveLimitError(error)
+      assert.equal(limitError?.nativeMax, nativeMax, String(error))
+      assert.equal(limitError?.direction, quoteFor)
+    }
+
+    const below = [
+      { quoteFor: 'from', nativeAmount: '18233', nativeMin: '18234' },
+      { quoteFor: 'to', nativeAmount: '18179', nativeMin: '18180' }
+    ] as const
+    for (const { quoteFor, nativeAmount, nativeMin } of below) {
+      const error = await getQuoteError(
+        fetchBridgelessQuote(makeBtcToBtcxRequest(quoteFor, nativeAmount))
+      )
+      const limitError = asMaybeSwapBelowLimitError(error)
+      assert.equal(limitError?.nativeMin, nativeMin, String(error))
+      assert.equal(limitError?.direction, quoteFor)
+    }
+  })
+
+  it('#790082 quotes exactly the minimum from either amount field', async function () {
+    const requests = [
+      makeBtcToBtcxRequest('from', '18234'),
+      makeBtcToBtcxRequest('to', '18180')
+    ]
+    for (const request of requests) {
+      const quote = await fetchBridgelessQuote(request)
+      assert.equal(quote.fromNativeAmount, '18234', request.quoteFor)
+      assert.equal(quote.toNativeAmount, '18180', request.quoteFor)
     }
   })
 })
