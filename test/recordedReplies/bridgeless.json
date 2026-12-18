@@ -1,0 +1,70 @@
+{
+  "chainBitcoin": {
+    "status": 200,
+    "body": {
+      "chain": {
+        "id": "0",
+        "type": "BITCOIN",
+        "bridge_address": "1E3TeJbW5iy6b2YLF427Za4HTaYQ3yFSUK",
+        "operator": "1E3TeJbW5iy6b2YLF427Za4HTaYQ3yFSUK",
+        "confirmations": 6,
+        "name": "Bitcoin"
+      }
+    }
+  },
+  "chainZano": {
+    "status": 200,
+    "body": {
+      "chain": {
+        "id": "2",
+        "type": "ZANO",
+        "bridge_address": "ZxCpqamVsiihFtmK7fQMRWaMXYa2empsNAmgxnxBRB1TGBnVr25RJeyYYeNNkvvyMDfWFH8bC1FfJ2vvCQzwvPdW1CdatDFoa",
+        "operator": "ZxCpqamVsiihFtmK7fQMRWaMXYa2empsNAmgxnxBRB1TGBnVr25RJeyYYeNNkvvyMDfWFH8bC1FfJ2vvCQzwvPdW1CdatDFoa",
+        "confirmations": 10,
+        "name": "Zano"
+      }
+    }
+  },
+  "tokens": {
+    "status": 200,
+    "body": {
+      "tokens": [
+        {
+          "id": "7",
+          "metadata": {
+            "name": "BTC",
+            "symbol": "BTC",
+            "uri": "https://ipfs.obscura.art/file/QmakXxju1QsJ2k9PFYjXoWzEfFPm8yoW3ix4cTiTQEJjYB",
+            "dex_name": ""
+          },
+          "info": [
+            {
+              "address": "0x0000000000000000000000000000000000000000",
+              "decimals": "8",
+              "chain_id": "0",
+              "token_id": "7",
+              "is_wrapped": false,
+              "min_withdrawal_amount": "18000",
+              "commission_rate": "0.003",
+              "max_withdrawal_amount": "100000000"
+            },
+            {
+              "address": "040a180aca4194a158c17945dd115db42086f6f074c1f77838621a4927fffa91",
+              "decimals": "8",
+              "chain_id": "2",
+              "token_id": "7",
+              "is_wrapped": true,
+              "min_withdrawal_amount": "18000",
+              "commission_rate": "0.003",
+              "max_withdrawal_amount": "100000000"
+            }
+          ]
+        }
+      ],
+      "pagination": {
+        "next_key": null,
+        "total": "10"
+      }
+    }
+  }
+}

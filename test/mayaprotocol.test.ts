@@ -6,8 +6,9 @@ import {
   EdgeSwapInfo,
   EdgeTokenId
 } from 'edge-core-js/types'
-import { describe, it } from 'mocha'
+import { afterEach, describe, it } from 'mocha'
 
+import { makeMayaProtocolPlugin } from '../src/swap/defi/thorchain/mayaprotocol'
 import {
   getBestQuote,
   getNodeLimitUnits,
@@ -15,6 +16,16 @@ import {
   isProviderNativeDeposit
 } from '../src/swap/defi/thorchain/thorchainCommon'
 import { EdgeSwapRequestPlugin } from '../src/swap/types'
+import { makeFakeWallet as makeFakeSwapWallet } from './fakeSwapWallets'
+import {
+  assertNoUnexpectedRequests,
+  makeFakeFetch,
+  makeFakeOpts,
+  ReplyRoute,
+  SentRequest
+} from './recordedReplies'
+// Recorded on 2026-12-18:
+import mayaReplies from './recordedReplies/mayaprotocol.json'
 
 const mayaSwapInfo: EdgeSwapInfo = {
   pluginId: 'mayaprotocol',
@@ -361,5 +372,62 @@ describe(`getBestQuote`, function () {
   it('returns a valid quote', async function () {
     const { result } = await quote(() => validReply)
     assert.deepInclude(result, { memo: '=:ARB.ETH:0x0' })
+  })
+})
+
+describe('mayaprotocol', function () {
+  afterEach(assertNoUnexpectedRequests)
+
+  it('#790158 quotes CACAO to BTC with no false below-minimum error', async function () {
+    const route: ReplyRoute = uri => {
+      const { pathname, searchParams } = new URL(uri)
+      // Without the info server, the plugin uses its defaults:
+      if (pathname.includes('/v1/exchangeInfo/')) {
+        return { status: 404, body: {} }
+      }
+      if (pathname.endsWith('/inbound_addresses')) {
+        return mayaReplies.inboundAddresses
+      }
+      if (pathname.endsWith('/v2/pools')) return mayaReplies.pools
+      if (pathname.endsWith('/quote/swap')) {
+        return searchParams.get('streaming_quantity') === '1'
+          ? mayaReplies.quoteCacaoToBtc
+          : mayaReplies.quoteCacaoToBtcStreaming
+      }
+    }
+    const sent: SentRequest[] = []
+    const quote = await makeMayaProtocolPlugin(
+      makeFakeOpts(makeFakeFetch(route, sent), {})
+    ).fetchSwapQuote(
+      {
+        fromWallet: makeFakeSwapWallet(
+          'mayachain',
+          'CACAO',
+          'maya1testrefundaddress',
+          '10000000000'
+        ),
+        fromTokenId: null,
+        toWallet: makeFakeSwapWallet(
+          'bitcoin',
+          'BTC',
+          // The published example address the quotes were recorded with:
+          'bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh',
+          '100000000'
+        ),
+        toTokenId: null,
+        nativeAmount: '431560000000000',
+        quoteFor: 'from'
+      },
+      undefined,
+      { infoPayload: {} }
+    )
+
+    // Mayanode takes CACAO in its own 10 decimals, not the usual 8:
+    const amounts = sent
+      .filter(({ uri }) => uri.includes('/quote/swap?'))
+      .map(({ uri }) => new URL(uri).searchParams.get('amount'))
+    assert.deepEqual(amounts, ['431560000000000', '431560000000000'])
+    assert.equal(quote.fromNativeAmount, '431560000000000')
+    assert.equal(quote.toNativeAmount, '6786566')
   })
 })
