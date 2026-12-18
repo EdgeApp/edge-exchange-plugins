@@ -4,6 +4,7 @@ import {
   asMaybeSwapAboveLimitError,
   asMaybeSwapBelowLimitError,
   EdgeCurrencyWallet,
+  EdgeSpendInfo,
   EdgeSwapQuote,
   EdgeSwapRequest,
   SwapAboveLimitError,
@@ -15,6 +16,7 @@ import {
   getBridgelessAmounts,
   makeBridgelessPlugin
 } from '../src/swap/defi/bridgeless'
+import { MakeTxParams } from '../src/swap/types'
 import { BTC_ADDRESS, makeFakeWallet } from './fakeSwapWallets'
 import {
   assertNoUnexpectedRequests,
@@ -23,7 +25,7 @@ import {
   makeFakeOpts,
   ReplyRoute
 } from './recordedReplies'
-// Recorded on 2026-12-18:
+// Recorded on 2026-12-18 and trimmed to the rows used:
 import bridgelessReplies from './recordedReplies/bridgeless.json'
 
 // Limits as returned by the live /cosmos/bridge/tokens endpoint:
@@ -291,14 +293,19 @@ const bridgelessRoute: ReplyRoute = uri => {
 
 const makeBitcoinWallet = (
   balance: string = '0',
-  networkFee?: string
+  networkFee?: string,
+  spendLog?: EdgeSpendInfo[]
 ): EdgeCurrencyWallet =>
   makeFakeWallet('bitcoin', 'BTC', BTC_ADDRESS, '100000000', {
     balances: new Map([[null, balance]]),
-    networkFee
+    networkFee,
+    spendLog
   })
 
-const makeZanoWallet = (btcxBalance: string = '0'): EdgeCurrencyWallet =>
+const makeZanoWallet = (
+  btcxBalance: string = '0',
+  makeTxLog?: MakeTxParams[]
+): EdgeCurrencyWallet =>
   makeFakeWallet(
     'zano',
     'ZANO',
@@ -307,6 +314,7 @@ const makeZanoWallet = (btcxBalance: string = '0'): EdgeCurrencyWallet =>
     '1000000000000',
     {
       balances: new Map([[BTCX_TOKEN_ID, btcxBalance]]),
+      makeTxLog,
       tokens: {
         [BTCX_TOKEN_ID]: {
           currencyCode: 'BTCx',
@@ -341,9 +349,10 @@ describe('bridgeless', function () {
   afterEach(assertNoUnexpectedRequests)
 
   it('#779627 quotes MAX from BTC to BTCx for the balance less the fee', async function () {
+    const spendLog: EdgeSpendInfo[] = []
     const quote = await fetchBridgelessQuote({
       ...makeBtcToBtcxRequest('from', '0'),
-      fromWallet: makeBitcoinWallet('50000000', '1500'),
+      fromWallet: makeBitcoinWallet('50000000', '1500', spendLog),
       quoteFor: 'max'
     })
     assert.equal(quote.fromNativeAmount, '49998500')
@@ -352,11 +361,19 @@ describe('bridgeless', function () {
       add(quote.fromNativeAmount, quote.networkFee.nativeAmount),
       '50000000'
     )
+    assert.equal(spendLog.length, 1)
+    assert.deepEqual(spendLog[0].spendTargets, [
+      {
+        nativeAmount: '49998500',
+        publicAddress: bridgelessReplies.chainBitcoin.body.chain.bridge_address
+      }
+    ])
   })
 
   it('#779642 quotes MAX from BTCx to BTC for the whole balance', async function () {
+    const makeTxLog: MakeTxParams[] = []
     const quote = await fetchBridgelessQuote({
-      fromWallet: makeZanoWallet('20000'),
+      fromWallet: makeZanoWallet('20000', makeTxLog),
       fromTokenId: BTCX_TOKEN_ID,
       toWallet: makeBitcoinWallet(),
       toTokenId: null,
@@ -364,11 +381,26 @@ describe('bridgeless', function () {
       quoteFor: 'max'
     })
     assert.equal(quote.fromNativeAmount, '20000')
-    // Above the 18180 minimum:
+    // Above the 18180 minimum, which #790081 explains:
     assert.equal(quote.toNativeAmount, '19940')
+
+    assert.equal(makeTxLog.length, 1)
+    const [params] = makeTxLog
+    if (params.type !== 'MakeTx') assert.fail(`unexpected ${params.type}`)
+    const zanoAction = JSON.parse(new TextDecoder().decode(params.unsignedTx))
+    assert.equal(zanoAction.assetId, BTCX_TOKEN_ID)
+    assert.equal(zanoAction.burnAmount, 20000)
+    assert.equal(zanoAction.nativeAmount, 20000)
+    assert.equal(
+      zanoAction.pointTxToAddress,
+      bridgelessReplies.chainZano.body.chain.bridge_address
+    )
   })
 
   it('#790081 reports the exact limits from either amount field', async function () {
+    // The recorded limits, 18000 and 100000000, each tightened by the plugin's
+    // 1% `LIMIT_MARGIN`: a payout of at least 18180 and a deposit of at most
+    // 99000000. The 0.3% commission gives the limit on the other side of each.
     const above = [
       { quoteFor: 'from', nativeAmount: '99000001', nativeMax: '99000000' },
       { quoteFor: 'to', nativeAmount: '98703001', nativeMax: '98703000' }

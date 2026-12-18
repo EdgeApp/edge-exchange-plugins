@@ -15,16 +15,17 @@ import {
   getPool,
   isProviderNativeDeposit
 } from '../src/swap/defi/thorchain/thorchainCommon'
-import { EdgeSwapRequestPlugin } from '../src/swap/types'
+import { EdgeSwapRequestPlugin, MakeTxParams } from '../src/swap/types'
 import { makeFakeWallet as makeFakeSwapWallet } from './fakeSwapWallets'
 import {
   assertNoUnexpectedRequests,
   makeFakeFetch,
   makeFakeOpts,
   ReplyRoute,
+  routeInfoServer,
   SentRequest
 } from './recordedReplies'
-// Recorded on 2026-12-18:
+// Recorded on 2026-12-18 and trimmed to the rows used:
 import mayaReplies from './recordedReplies/mayaprotocol.json'
 
 const mayaSwapInfo: EdgeSwapInfo = {
@@ -381,10 +382,6 @@ describe('mayaprotocol', function () {
   it('#790158 quotes CACAO to BTC with no false below-minimum error', async function () {
     const route: ReplyRoute = uri => {
       const { pathname, searchParams } = new URL(uri)
-      // Without the info server, the plugin uses its defaults:
-      if (pathname.includes('/v1/exchangeInfo/')) {
-        return { status: 404, body: {} }
-      }
       if (pathname.endsWith('/inbound_addresses')) {
         return mayaReplies.inboundAddresses
       }
@@ -394,8 +391,10 @@ describe('mayaprotocol', function () {
           ? mayaReplies.quoteCacaoToBtc
           : mayaReplies.quoteCacaoToBtcStreaming
       }
+      return routeInfoServer(uri)
     }
     const sent: SentRequest[] = []
+    const makeTxLog: MakeTxParams[] = []
     const quote = await makeMayaProtocolPlugin(
       makeFakeOpts(makeFakeFetch(route, sent), {})
     ).fetchSwapQuote(
@@ -404,7 +403,8 @@ describe('mayaprotocol', function () {
           'mayachain',
           'CACAO',
           'maya1testrefundaddress',
-          '10000000000'
+          '10000000000',
+          { makeTxLog }
         ),
         fromTokenId: null,
         toWallet: makeFakeSwapWallet(
@@ -429,5 +429,18 @@ describe('mayaprotocol', function () {
     assert.deepEqual(amounts, ['431560000000000', '431560000000000'])
     assert.equal(quote.fromNativeAmount, '431560000000000')
     assert.equal(quote.toNativeAmount, '6786566')
+
+    assert.equal(makeTxLog.length, 1)
+    const [params] = makeTxLog
+    if (params.type !== 'MakeTxDeposit') {
+      assert.fail(`unexpected ${params.type}`)
+    }
+    assert.deepEqual(params.assets, [
+      {
+        amount: '431560000000000',
+        asset: 'MAYA.CACAO',
+        decimals: '10000000000'
+      }
+    ])
   })
 })
