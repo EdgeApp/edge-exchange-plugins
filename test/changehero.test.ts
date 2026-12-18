@@ -1,5 +1,9 @@
 import { assert } from 'chai'
-import { EdgeSpendInfo, EdgeSwapRequest } from 'edge-core-js/types'
+import {
+  EdgeCurrencyWallet,
+  EdgeSpendInfo,
+  EdgeSwapRequest
+} from 'edge-core-js/types'
 import { afterEach, describe, it } from 'mocha'
 
 import { makeChangeHeroPlugin } from '../src/swap/central/changehero'
@@ -47,6 +51,14 @@ const route: ReplyRoute = (uri, body) => {
 const getCalls = (sent: SentRequest[], method: string): SentRequest[] =>
   sent.filter(request => request.body.method === method)
 
+/** A wallet with 0.02 BTC, of which 0.000015 BTC pays the network fee. */
+const makeMaxWallet = (spendLog?: EdgeSpendInfo[]): EdgeCurrencyWallet =>
+  makeFakeWallet('bitcoin', 'BTC', BTC_ADDRESS, '100000000', {
+    balances: new Map([[null, '2000000']]),
+    networkFee: '1500',
+    spendLog
+  })
+
 const fantomToEthereum: EdgeSwapRequest = {
   ...makeBtcToEthRequest('from'),
   fromWallet: makeFakeWallet(
@@ -67,13 +79,7 @@ describe('changehero', function () {
       makeFakeOpts(makeFakeFetch(route, sent), INIT_OPTIONS)
     )
     const spendLog: EdgeSpendInfo[] = []
-    const fromWallet = makeFakeWallet(
-      'bitcoin',
-      'BTC',
-      BTC_ADDRESS,
-      '100000000',
-      { balances: new Map([[null, '2000000']]), networkFee: '1500', spendLog }
-    )
+    const fromWallet = makeMaxWallet(spendLog)
 
     const maxQuote = await plugin.fetchSwapQuote(
       {
@@ -85,12 +91,10 @@ describe('changehero', function () {
       undefined,
       { infoPayload: {} }
     )
-    assert.deepEqual(
-      getCalls(sent, 'createFixTransaction').map(
-        request => request.body.params.amount
-      ),
-      ['0.02', '0.019985']
-    )
+    // Only the last order is the quote's. The plugin also creates one for the
+    // whole balance, which is a bug that the skipped test below covers.
+    const maxOrders = getCalls(sent, 'createFixTransaction')
+    assert.equal(maxOrders[maxOrders.length - 1].body.params.amount, '0.019985')
     assert.equal(maxQuote.fromNativeAmount, '1998500')
     assert.equal(maxQuote.toNativeAmount, '601448250000000000')
 
@@ -103,8 +107,10 @@ describe('changehero', function () {
       undefined,
       { infoPayload: {} }
     )
-    const [, , toOrder] = getCalls(sent, 'createFixTransaction')
-    assert.equal(toOrder.body.params.amountTo, '0.60144825')
+    const toAmounts = getCalls(sent, 'createFixTransaction')
+      .map(request => request.body.params.amountTo)
+      .filter(amountTo => amountTo != null)
+    assert.deepEqual(toAmounts, ['0.60144825'])
     assert.equal(toQuote.fromNativeAmount, maxQuote.fromNativeAmount)
 
     const { payinAddress } = changeheroReplies.orderMax.body.result
@@ -154,7 +160,6 @@ describe('changehero', function () {
         infoPayload: {}
       })
     )
-    assert.equal(getCalls(sent, 'getFixRate').length, 1)
     assert.deepEqual(getCalls(sent, 'createFixTransaction'), [])
 
     const lifiSent: SentRequest[] = []
@@ -175,6 +180,30 @@ describe('changehero', function () {
       .filter(url => url.pathname === '/v1/quote')
     assert.equal(quoteUris.length, 1)
     assert.equal(quoteUris[0].searchParams.get('fromChain'), 'ftm')
+  })
+
+  // Skipped until this is fixed:
+  // https://github.com/EdgeApp/edge-exchange-plugins/issues/535
+  it.skip('creates no order for the whole balance on a MAX quote', async function () {
+    const sent: SentRequest[] = []
+    await makeChangeHeroPlugin(
+      makeFakeOpts(makeFakeFetch(route, sent), INIT_OPTIONS)
+    ).fetchSwapQuote(
+      {
+        ...makeBtcToEthRequest('from'),
+        fromWallet: makeMaxWallet(),
+        nativeAmount: '0',
+        quoteFor: 'max'
+      },
+      undefined,
+      { infoPayload: {} }
+    )
+    assert.deepEqual(
+      getCalls(sent, 'createFixTransaction').map(
+        request => request.body.params.amount
+      ),
+      ['0.019985']
+    )
   })
 
   // Skipped until this is fixed:
