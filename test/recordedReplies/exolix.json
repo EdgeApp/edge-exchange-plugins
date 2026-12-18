@@ -32,23 +32,6 @@
       "error": "Such exchange pair is not available"
     }
   },
-  "edgeRates": {
-    "status": 200,
-    "body": {
-      "data": [
-        {
-          "currency_pair": "BTC_iso:USD",
-          "date": "2026-12-18T15:53:00.000Z",
-          "exchangeRate": "45000.16926865311"
-        },
-        {
-          "currency_pair": "ETH_iso:USD",
-          "date": "2026-12-18T15:53:00.000Z",
-          "exchangeRate": "1480.394021038833"
-        }
-      ]
-    }
-  },
   "orderFrom": {
     "status": 200,
     "body": {

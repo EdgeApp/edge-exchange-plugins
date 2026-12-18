@@ -16,6 +16,7 @@ import {
   makeFakeFetch,
   makeFakeOpts,
   ReplyRoute,
+  routeInfoServer,
   SentRequest
 } from './recordedReplies'
 // Recorded on 2026-12-18, except the orders, which are hand-written.
@@ -148,12 +149,10 @@ describe('changehero', function () {
 
     const lifiSent: SentRequest[] = []
     const lifiRoute: ReplyRoute = uri => {
-      const { pathname } = new URL(uri)
-      if (pathname === '/v1/quote') return lifiReplies.quoteFtmToEth
-      // The plugin falls back to its defaults, and caches nothing:
-      if (pathname.startsWith('/v1/exchangeInfo/')) {
-        return { status: 404, body: 'not found' }
+      if (new URL(uri).pathname === '/v1/quote') {
+        return lifiReplies.quoteFtmToEth
       }
+      return routeInfoServer(uri)
     }
     const quote = await makeLifiPlugin(
       makeFakeOpts(makeFakeFetch(lifiRoute, lifiSent), {})
