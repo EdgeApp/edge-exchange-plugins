@@ -1,5 +1,5 @@
 import { assert } from 'chai'
-import { EdgeSwapRequest } from 'edge-core-js/types'
+import { EdgeSpendInfo, EdgeSwapRequest } from 'edge-core-js/types'
 import { afterEach, describe, it } from 'mocha'
 
 import { makeChangeHeroPlugin } from '../src/swap/central/changehero'
@@ -66,12 +66,13 @@ describe('changehero', function () {
     const plugin = makeChangeHeroPlugin(
       makeFakeOpts(makeFakeFetch(route, sent), INIT_OPTIONS)
     )
+    const spendLog: EdgeSpendInfo[] = []
     const fromWallet = makeFakeWallet(
       'bitcoin',
       'BTC',
       BTC_ADDRESS,
       '100000000',
-      { balances: new Map([[null, '2000000']]), networkFee: '1500' }
+      { balances: new Map([[null, '2000000']]), networkFee: '1500', spendLog }
     )
 
     const maxQuote = await plugin.fetchSwapQuote(
@@ -105,6 +106,15 @@ describe('changehero', function () {
     const [, , toOrder] = getCalls(sent, 'createFixTransaction')
     assert.equal(toOrder.body.params.amountTo, '0.60144825')
     assert.equal(toQuote.fromNativeAmount, maxQuote.fromNativeAmount)
+
+    const { payinAddress } = changeheroReplies.orderMax.body.result
+    const spendTargets = [
+      { nativeAmount: '1998500', publicAddress: payinAddress }
+    ]
+    assert.deepEqual(
+      spendLog.map(spendInfo => spendInfo.spendTargets),
+      [spendTargets, spendTargets]
+    )
   })
 
   it('#780412 rejects an unsupported pair without requesting a quote', async function () {

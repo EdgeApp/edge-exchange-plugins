@@ -9,13 +9,19 @@ import {
   EdgeTransaction
 } from 'edge-core-js/types'
 
+import { MakeTxParams } from '../src/swap/types'
+
 export const BTC_ADDRESS = 'bc1qtestrefundaddress0000000000000000000000'
 export const ETH_ADDRESS = '0x9A5c4A9F9E6f3fC7f8E1B8B0C9d5e6A7B8C9d0E1'
 
 interface FakeWalletOpts {
   balances?: Map<EdgeTokenId, string>
+  /** Receives the argument of every `makeTx` call. */
+  makeTxLog?: MakeTxParams[]
   /** The fee of every transaction the wallet makes, '0' by default. */
   networkFee?: string
+  /** Receives the argument of every `makeSpend` call. */
+  spendLog?: EdgeSpendInfo[]
   tokens?: EdgeTokenMap
 }
 
@@ -31,7 +37,13 @@ export const makeFakeWallet = (
   multiplier: string,
   opts: FakeWalletOpts = {}
 ): EdgeCurrencyWallet => {
-  const { balances = new Map(), networkFee = '0', tokens = {} } = opts
+  const {
+    balances = new Map(),
+    makeTxLog = [],
+    networkFee = '0',
+    spendLog = [],
+    tokens = {}
+  } = opts
   const currencyInfo = {
     pluginId,
     currencyCode,
@@ -45,14 +57,14 @@ export const makeFakeWallet = (
       // `SwapCurrencyError` reads the pluginId through here.
       currencyInfo,
       allTokens: tokens,
-      // Rejects an unknown contract, as an engine does.
+      // An engine returns an id for any well-formed contract, listed or not.
+      // It also rejects malformed ones, which this fake does not check.
       async getTokenId(token: EdgeToken): Promise<string> {
         const contractAddress = token.networkLocation?.contractAddress
-        const tokenId = Object.keys(tokens).find(
-          id => tokens[id].networkLocation?.contractAddress === contractAddress
-        )
-        if (tokenId == null) throw new Error('ErrorInvalidContractAddress')
-        return tokenId
+        if (contractAddress == null) {
+          throw new Error('ErrorInvalidContractAddress')
+        }
+        return contractAddress.toLowerCase()
       }
     },
     async getAddresses() {
@@ -63,6 +75,7 @@ export const makeFakeWallet = (
       return spendInfo.tokenId == null ? sub(balance, networkFee) : balance
     },
     async makeSpend(spendInfo: EdgeSpendInfo): Promise<EdgeTransaction> {
+      spendLog.push(spendInfo)
       return ({
         networkFee,
         savedAction: spendInfo.savedAction,
@@ -70,8 +83,12 @@ export const makeFakeWallet = (
         tokenId: spendInfo.tokenId
       } as unknown) as EdgeTransaction
     },
+    // There is no `getMaxTx`, because the Zano engine has none: a Zano MAX then
+    // swaps the whole balance. The Solana, TON and Cosmos engines do have it, so
+    // a test of one of those needs it as an option here.
     otherMethods: {
-      async makeTx(): Promise<EdgeTransaction> {
+      async makeTx(params: MakeTxParams): Promise<EdgeTransaction> {
+        makeTxLog.push(params)
         return ({ networkFee } as unknown) as EdgeTransaction
       }
     }
