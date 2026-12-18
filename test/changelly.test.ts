@@ -137,8 +137,10 @@ describe('Changelly native tickers', function () {
   }
 
   it('#781132 maps Fantom, HyperEVM, Monad and WAX in both directions', async function () {
-    // Changelly's names for each chain. These are not read from the mapping,
-    // so a wrong mapping fails here. The tickers follow the currency codes.
+    // These rows are not from a live reply. The chain names are copied from
+    // `src/mappings/changelly.ts`, so a change to the mapping fails here, and
+    // the tickers are assumed from the currency codes. Neither has been checked
+    // against Changelly.
     const chains = [
       ['fantom', 'FTM', 'Fantom', 'ftm'],
       ['hyperevm', 'HYPE', 'hyperevm', 'hype'],

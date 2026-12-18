@@ -23,7 +23,8 @@ import {
   routeInfoServer,
   SentRequest
 } from './recordedReplies'
-// Recorded on 2026-12-18, except the orders, which are hand-written.
+// Recorded on 2026-12-18 and trimmed to the rows used, with the rate ids
+// replaced. The orders are hand-written.
 import changeheroReplies from './recordedReplies/changehero.json'
 // Hand-written in the shape of `lifiArcQuotes.json`: LI.FI no longer serves
 // Fantom, so there is no live quote to record.

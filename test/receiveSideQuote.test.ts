@@ -19,13 +19,16 @@ import {
   routeEdgeRates,
   SentRequest
 } from './recordedReplies'
-// Recorded on 2026-12-18, except the orders, which are hand-written.
+// Recorded on 2026-12-18 and trimmed to the rows used, with the rate ids
+// replaced. The orders are hand-written.
 import changeheroReplies from './recordedReplies/changehero.json'
 import exolixReplies from './recordedReplies/exolix.json'
 
 const INIT_OPTIONS = { apiKey: 'test-key' }
 
-// Each route answers only a request that names the receive amount, 0.2 ETH:
+// The Exolix route answers only requests that name the receive amount, 0.2 ETH.
+// The ChangeHero route does so for the order, because its other two requests
+// carry no amount.
 const exolixRoute: ReplyRoute = (uri, body) => {
   const { pathname, searchParams } = new URL(uri)
   if (pathname === '/api/v2/rate') {
@@ -78,7 +81,8 @@ describe('receive-side quotes', function () {
       )
     }
 
-    // LI.FI supports this pair, so only the receive amount can be refused:
+    // LI.FI serves Polygon to Ethereum, and the plugin's mapping has both, so
+    // only the receive amount can be refused:
     const sent: SentRequest[] = []
     const error = await getQuoteError(
       makeLifiPlugin(
@@ -90,8 +94,8 @@ describe('receive-side quotes', function () {
         {
           ...request,
           fromWallet: makeFakeWallet(
-            'fantom',
-            'FTM',
+            'polygon',
+            'POL',
             ETH_ADDRESS,
             '1000000000000000000'
           )

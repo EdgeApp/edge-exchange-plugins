@@ -18,7 +18,8 @@ import {
   ReplyRoute,
   SentRequest
 } from './recordedReplies'
-// Recorded on 2026-12-18, except the orders, which are hand-written.
+// Recorded on 2026-12-18 and trimmed to the rows used, with the rate ids
+// replaced. The orders are hand-written.
 import changenowReplies from './recordedReplies/changenow.json'
 
 const INIT_OPTIONS = { apiKey: 'test-key' }
@@ -61,6 +62,8 @@ describe('changenow', function () {
   afterEach(assertNoUnexpectedRequests)
 
   it('#780421 reports the minimum of a below-minimum amount, and that minimum quotes', async function () {
+    // The estimate was recorded for 0.01 BTC, not for the minimum. The plugin
+    // reads only `rateId` and `validUntil` from it.
     const route = makeRoute({
       range: {
         'fixed-rate': changenowReplies.rangeBtcToEthFixedRate,
@@ -96,6 +99,7 @@ describe('changenow', function () {
     const [order] = getOrders(sent)
     assert.equal(order.body.flow, 'fixed-rate')
     assert.equal(order.body.fromAmount, '0.0001146')
+    assert.equal(order.body.rateId, 'rate-1')
   })
 
   it('#780486 quotes BTC to PulseChain and rejects the reverse', async function () {
@@ -110,7 +114,7 @@ describe('changenow', function () {
     const toPulseSent: SentRequest[] = []
     const toPulseRoute = makeRoute({
       range: {
-        'fixed-rate': changenowReplies.rangeUnsupportedPair,
+        'fixed-rate': changenowReplies.rangeNoFixedRate,
         standard: changenowReplies.rangeBtcToPlsStandard
       },
       estimate: { standard: changenowReplies.estimateBtcToPlsStandard },
@@ -126,26 +130,30 @@ describe('changenow', function () {
     assert.equal(orders.length, 1)
     assert.equal(orders[0].body.toNetwork, 'pulse')
 
-    // ChangeNOW has since added this direction to its standard flow, so both
-    // flows answer with the refusal recorded for a pair it does not offer.
-    const fromPulse: EdgeSwapRequest = {
-      ...toPulse,
-      fromWallet: pulsechain,
-      toWallet: bitcoin,
-      nativeAmount: '1000000000000000000000000'
-    }
+    // ChangeNOW now quotes this direction on its standard flow. Both flows
+    // answer with the refusal recorded from the fixed-rate flow, to stand for a
+    // pair ChangeNOW does not offer.
     const fromPulseSent: SentRequest[] = []
     const fromPulseRoute = makeRoute({
       range: {
-        'fixed-rate': changenowReplies.rangeUnsupportedPair,
-        standard: changenowReplies.rangeUnsupportedPair
+        'fixed-rate': changenowReplies.rangeNoFixedRate,
+        standard: changenowReplies.rangeNoFixedRate
       },
       estimate: {}
     })
     const error = await getQuoteError(
       makeChangeNowPlugin(
         makeFakeOpts(makeFakeFetch(fromPulseRoute, fromPulseSent), INIT_OPTIONS)
-      ).fetchSwapQuote(fromPulse, undefined, { infoPayload: {} })
+      ).fetchSwapQuote(
+        {
+          ...toPulse,
+          fromWallet: pulsechain,
+          toWallet: bitcoin,
+          nativeAmount: '1000000000000000000000000'
+        },
+        undefined,
+        { infoPayload: {} }
+      )
     )
     assert.equal(error.name, 'SwapCurrencyError')
     assert.deepEqual(getOrders(fromPulseSent), [])

@@ -69,6 +69,7 @@ describe('exolix', function () {
     const fromParams = new URL(fromRate.uri).searchParams
     assert.equal(fromParams.get('amount'), '0.01')
     assert.isFalse(fromParams.has('withdrawalAmount'))
+    assert.equal(fromOrder.body.amount, 0.01)
     assert.notProperty(fromOrder.body, 'withdrawalAmount')
     const toParams = new URL(toRate.uri).searchParams
     assert.equal(toParams.get('withdrawalAmount'), '0.2')

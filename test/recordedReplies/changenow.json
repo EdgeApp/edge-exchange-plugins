@@ -76,7 +76,7 @@
       "minAmount": 0.0000197
     }
   },
-  "rangeUnsupportedPair": {
+  "rangeNoFixedRate": {
     "status": 400,
     "body": {
       "error": "not_valid_params",
