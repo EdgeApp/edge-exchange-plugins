@@ -1,0 +1,182 @@
+import { assert } from 'chai'
+import { EdgeSwapRequest } from 'edge-core-js/types'
+import { afterEach, describe, it } from 'mocha'
+
+import { makeChangeHeroPlugin } from '../src/swap/central/changehero'
+import { makeLifiPlugin } from '../src/swap/defi/lifi'
+import {
+  BTC_ADDRESS,
+  ETH_ADDRESS,
+  makeBtcToEthRequest,
+  makeFakeWallet
+} from './fakeSwapWallets'
+import {
+  assertNoUnexpectedRequests,
+  getQuoteError,
+  makeFakeFetch,
+  makeFakeOpts,
+  ReplyRoute,
+  SentRequest
+} from './recordedReplies'
+// Recorded on 2026-12-18, except the orders, which are hand-written.
+import changeheroReplies from './recordedReplies/changehero.json'
+// Hand-written in the shape of `lifiArcQuotes.json`: LI.FI no longer serves
+// Fantom, so there is no live quote to record.
+import lifiReplies from './recordedReplies/lifi.json'
+
+const INIT_OPTIONS = { apiKey: 'test-key' }
+
+const route: ReplyRoute = (uri, body) => {
+  const { method, params } = body
+  switch (method) {
+    case 'getCurrenciesFull':
+      return changeheroReplies.currencies
+    case 'getFixRate':
+      return params.from === 'FTM'
+        ? changeheroReplies.rateUnsupportedPair
+        : changeheroReplies.rateBtcToEth
+    case 'createFixTransaction':
+      if (params.amount === '0.02') return changeheroReplies.orderWholeBalance
+      if (params.amount === '0.019985' || params.amountTo === '0.60144825') {
+        return changeheroReplies.orderMax
+      }
+  }
+}
+
+const getCalls = (sent: SentRequest[], method: string): SentRequest[] =>
+  sent.filter(request => request.body.method === method)
+
+const fantomToEthereum: EdgeSwapRequest = {
+  ...makeBtcToEthRequest('from'),
+  fromWallet: makeFakeWallet(
+    'fantom',
+    'FTM',
+    ETH_ADDRESS,
+    '1000000000000000000'
+  ),
+  nativeAmount: '100000000000000000000'
+}
+
+describe('changehero', function () {
+  afterEach(assertNoUnexpectedRequests)
+
+  it('#780409 quotes MAX for the spendable balance, and its receive amount quotes back', async function () {
+    const sent: SentRequest[] = []
+    const plugin = makeChangeHeroPlugin(
+      makeFakeOpts(makeFakeFetch(route, sent), INIT_OPTIONS)
+    )
+    const fromWallet = makeFakeWallet(
+      'bitcoin',
+      'BTC',
+      BTC_ADDRESS,
+      '100000000',
+      { balances: new Map([[null, '2000000']]), networkFee: '1500' }
+    )
+
+    const maxQuote = await plugin.fetchSwapQuote(
+      {
+        ...makeBtcToEthRequest('from'),
+        fromWallet,
+        nativeAmount: '0',
+        quoteFor: 'max'
+      },
+      undefined,
+      { infoPayload: {} }
+    )
+    assert.deepEqual(
+      getCalls(sent, 'createFixTransaction').map(
+        request => request.body.params.amount
+      ),
+      ['0.02', '0.019985']
+    )
+    assert.equal(maxQuote.fromNativeAmount, '1998500')
+    assert.equal(maxQuote.toNativeAmount, '601448250000000000')
+
+    const toQuote = await plugin.fetchSwapQuote(
+      {
+        ...makeBtcToEthRequest('to'),
+        fromWallet,
+        nativeAmount: maxQuote.toNativeAmount
+      },
+      undefined,
+      { infoPayload: {} }
+    )
+    const [, , toOrder] = getCalls(sent, 'createFixTransaction')
+    assert.equal(toOrder.body.params.amountTo, '0.60144825')
+    assert.equal(toQuote.fromNativeAmount, maxQuote.fromNativeAmount)
+  })
+
+  it('#780412 rejects an unsupported pair without requesting a quote', async function () {
+    const sent: SentRequest[] = []
+    const plugin = makeChangeHeroPlugin(
+      makeFakeOpts(makeFakeFetch(route, sent), INIT_OPTIONS)
+    )
+
+    const error = await getQuoteError(
+      plugin.fetchSwapQuote(
+        {
+          ...makeBtcToEthRequest('from'),
+          toWallet: makeFakeWallet(
+            'zano',
+            'ZANO',
+            'ZxTestAddress',
+            '1000000000000'
+          )
+        },
+        undefined,
+        { infoPayload: {} }
+      )
+    )
+    assert.equal(error.name, 'SwapCurrencyError')
+    assert.include(error.message, 'bitcoin:null to zano:null')
+    assert.deepEqual(getCalls(sent, 'getFixRate'), [])
+    assert.deepEqual(getCalls(sent, 'createFixTransaction'), [])
+  })
+
+  it('#780485 gives no Fantom quote, while LI.FI quotes the same pair', async function () {
+    const sent: SentRequest[] = []
+    const changehero = makeChangeHeroPlugin(
+      makeFakeOpts(makeFakeFetch(route, sent), INIT_OPTIONS)
+    )
+    await getQuoteError(
+      changehero.fetchSwapQuote(fantomToEthereum, undefined, {
+        infoPayload: {}
+      })
+    )
+    assert.equal(getCalls(sent, 'getFixRate').length, 1)
+    assert.deepEqual(getCalls(sent, 'createFixTransaction'), [])
+
+    const lifiSent: SentRequest[] = []
+    const lifiRoute: ReplyRoute = uri => {
+      const { pathname } = new URL(uri)
+      if (pathname === '/v1/quote') return lifiReplies.quoteFtmToEth
+      // The plugin falls back to its defaults, and caches nothing:
+      if (pathname.startsWith('/v1/exchangeInfo/')) {
+        return { status: 404, body: 'not found' }
+      }
+    }
+    const quote = await makeLifiPlugin(
+      makeFakeOpts(makeFakeFetch(lifiRoute, lifiSent), {})
+    ).fetchSwapQuote(fantomToEthereum, undefined, { infoPayload: {} })
+    assert.equal(quote.pluginId, 'lifi')
+    assert.equal(quote.fromNativeAmount, fantomToEthereum.nativeAmount)
+    assert.equal(quote.toNativeAmount, '20000000000000000')
+    const quoteUris = lifiSent
+      .map(request => new URL(request.uri))
+      .filter(url => url.pathname === '/v1/quote')
+    assert.equal(quoteUris.length, 1)
+    assert.equal(quoteUris[0].searchParams.get('fromChain'), 'ftm')
+  })
+
+  // Skipped until this is fixed:
+  // https://github.com/EdgeApp/edge-exchange-plugins/issues/534
+  it.skip('reports an unsupported pair as a SwapCurrencyError', async function () {
+    const plugin = makeChangeHeroPlugin(
+      makeFakeOpts(makeFakeFetch(route), INIT_OPTIONS)
+    )
+    const error = await getQuoteError(
+      plugin.fetchSwapQuote(fantomToEthereum, undefined, { infoPayload: {} })
+    )
+    assert.equal(error.name, 'SwapCurrencyError', error.message)
+  })
+})
