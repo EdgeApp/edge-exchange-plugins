@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- added: Add The Change swap plugin
+
 ## 2.64.1 (2026-12-16)
 
 - changed: (Godex) Send affiliate_id on the /info and /info-revert rate requests, as /transaction already does
