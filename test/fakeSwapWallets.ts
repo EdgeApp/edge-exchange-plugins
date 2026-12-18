@@ -1,23 +1,49 @@
+import { sub } from 'biggystring'
 import {
   EdgeCurrencyWallet,
   EdgeSpendInfo,
   EdgeSwapRequest,
+  EdgeToken,
+  EdgeTokenId,
+  EdgeTokenMap,
   EdgeTransaction
 } from 'edge-core-js/types'
+
+import { MakeTxParams } from '../src/swap/types'
 
 export const BTC_ADDRESS = 'bc1qtestrefundaddress0000000000000000000000'
 export const ETH_ADDRESS = '0x9A5c4A9F9E6f3fC7f8E1B8B0C9d5e6A7B8C9d0E1'
 
+interface FakeWalletOpts {
+  balances?: Map<EdgeTokenId, string>
+  /** Receives the argument of every `makeTx` call. */
+  makeTxLog?: MakeTxParams[]
+  /** The fee of every transaction the wallet makes, '0' by default. */
+  networkFee?: string
+  /** Receives the argument of every `makeSpend` call. */
+  spendLog?: EdgeSpendInfo[]
+  tokens?: EdgeTokenMap
+}
+
 /**
- * A wallet with one denomination and one address, enough for a central swap
- * plugin to quote. `makeSpend` returns the spend's actions as the transaction.
+ * A wallet with one denomination and one address, enough for a swap plugin to
+ * quote. `makeSpend` returns the spend's actions as the transaction, while
+ * `makeTx` leaves them out for the plugin to fill in.
  */
 export const makeFakeWallet = (
   pluginId: string,
   currencyCode: string,
   address: string,
-  multiplier: string
+  multiplier: string,
+  opts: FakeWalletOpts = {}
 ): EdgeCurrencyWallet => {
+  const {
+    balances = new Map(),
+    makeTxLog = [],
+    networkFee = '0',
+    spendLog = [],
+    tokens = {}
+  } = opts
   const currencyInfo = {
     pluginId,
     currencyCode,
@@ -25,34 +51,66 @@ export const makeFakeWallet = (
   }
   return ({
     id: `${pluginId}-wallet`,
+    balanceMap: balances,
     currencyInfo,
     currencyConfig: {
       // `SwapCurrencyError` reads the pluginId through here.
       currencyInfo,
-      allTokens: {}
+      allTokens: tokens,
+      // An engine returns an id for any well-formed contract, listed or not.
+      // An EVM engine drops the `0x`. Engines also reject malformed contracts,
+      // which this fake does not check.
+      async getTokenId(token: EdgeToken): Promise<string> {
+        const contractAddress = token.networkLocation?.contractAddress
+        if (contractAddress == null) {
+          throw new Error('ErrorInvalidContractAddress')
+        }
+        return contractAddress.toLowerCase().replace(/^0x/, '')
+      }
     },
     async getAddresses() {
       return [{ addressType: 'publicAddress', publicAddress: address }]
     },
+    async getMaxSpendable(spendInfo: EdgeSpendInfo): Promise<string> {
+      const balance = balances.get(spendInfo.tokenId) ?? '0'
+      return spendInfo.tokenId == null ? sub(balance, networkFee) : balance
+    },
     async makeSpend(spendInfo: EdgeSpendInfo): Promise<EdgeTransaction> {
+      spendLog.push(spendInfo)
       return ({
-        networkFee: '0',
+        networkFee,
         savedAction: spendInfo.savedAction,
         assetAction: spendInfo.assetAction,
         tokenId: spendInfo.tokenId
       } as unknown) as EdgeTransaction
+    },
+    // There is no `getMaxTx`, because the Zano engine has none: a Zano MAX then
+    // swaps the whole balance. The Solana, TON and Cosmos engines do have it, so
+    // a test of one of those needs it as an option here.
+    otherMethods: {
+      async makeTx(params: MakeTxParams): Promise<EdgeTransaction> {
+        makeTxLog.push(params)
+        return ({ networkFee } as unknown) as EdgeTransaction
+      }
     }
   } as unknown) as EdgeCurrencyWallet
 }
 
 /**
  * A BTC to ETH swap request: 0.01 BTC for a `from` quote, or 0.2 ETH for a
- * `to` quote.
+ * `to` quote. `fromWalletOpts` are the BTC wallet's options.
  */
 export const makeBtcToEthRequest = (
-  quoteFor: 'from' | 'to'
+  quoteFor: 'from' | 'to',
+  fromWalletOpts?: FakeWalletOpts
 ): EdgeSwapRequest => ({
-  fromWallet: makeFakeWallet('bitcoin', 'BTC', BTC_ADDRESS, '100000000'),
+  fromWallet: makeFakeWallet(
+    'bitcoin',
+    'BTC',
+    BTC_ADDRESS,
+    '100000000',
+    fromWalletOpts
+  ),
   fromTokenId: null,
   toWallet: makeFakeWallet(
     'ethereum',

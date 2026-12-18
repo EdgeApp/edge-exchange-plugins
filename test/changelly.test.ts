@@ -136,6 +136,40 @@ describe('Changelly native tickers', function () {
     })
   }
 
+  it('#781132 maps Fantom, HyperEVM, Monad and WAX in both directions', async function () {
+    // These rows are not from a live reply. The chain names are copied from
+    // `src/mappings/changelly.ts`, so a change to the mapping fails here, and
+    // the tickers are assumed from the currency codes. Neither has been checked
+    // against Changelly.
+    const chains = [
+      ['fantom', 'FTM', 'Fantom', 'ftm'],
+      ['hyperevm', 'HYPE', 'hyperevm', 'hype'],
+      ['monad', 'MON', 'mon', 'mon'],
+      ['wax', 'WAX', 'WAX', 'wax']
+    ]
+    const tickers = makeChainCodeTickerMap([
+      asset('btc', 'bitcoin'),
+      ...chains.map(([, , blockchain, ticker]) => asset(ticker, blockchain))
+    ])
+    const bitcoin = makeFakeWallet('bitcoin', 'BTC')
+
+    for (const [edgePluginId, currencyCode, blockchain, ticker] of chains) {
+      const wallet = makeFakeWallet(edgePluginId, currencyCode)
+      assert.deepEqual(await getCodes(wallet, bitcoin, null, tickers), {
+        fromCurrencyCode: ticker,
+        fromMainnetCode: blockchain,
+        toCurrencyCode: 'btc',
+        toMainnetCode: 'bitcoin'
+      })
+      assert.deepEqual(await getCodes(bitcoin, wallet, null, tickers), {
+        fromCurrencyCode: 'btc',
+        fromMainnetCode: 'bitcoin',
+        toCurrencyCode: ticker,
+        toMainnetCode: blockchain
+      })
+    }
+  })
+
   it('sends L2 ETH on the source side as its L2 ticker', async function () {
     const codes = await getCodes(
       makeFakeWallet('base', 'ETH'),

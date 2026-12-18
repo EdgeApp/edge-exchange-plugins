@@ -1,0 +1,51 @@
+{
+  "quoteFtmToEth": {
+    "status": 200,
+    "body": {
+      "id": "order-1",
+      "type": "lifi",
+      "action": {
+        "fromChainId": 250,
+        "toChainId": 1,
+        "fromAmount": "100000000000000000000",
+        "fromToken": {
+          "address": "0x0000000000000000000000000000000000000000",
+          "chainId": 250,
+          "symbol": "FTM",
+          "decimals": 18,
+          "name": "FTM"
+        },
+        "toToken": {
+          "address": "0x0000000000000000000000000000000000000000",
+          "chainId": 1,
+          "symbol": "ETH",
+          "decimals": 18,
+          "name": "ETH"
+        }
+      },
+      "estimate": {
+        "fromAmount": "100000000000000000000",
+        "toAmount": "20000000000000000",
+        "toAmountMin": "19900000000000000",
+        "approvalAddress": "0x1111111111111111111111111111111111111111",
+        "executionDuration": 60
+      },
+      "includedSteps": [
+        {
+          "toolDetails": {
+            "name": "Example Bridge"
+          }
+        }
+      ],
+      "transactionRequest": {
+        "value": "0x56bc75e2d63100000",
+        "to": "0x1111111111111111111111111111111111111111",
+        "data": "0x00",
+        "from": "0x1B2c3D4e5F60718293a4B5c6D7e8F90123456789",
+        "chainId": 250,
+        "gasPrice": "0x2540be400",
+        "gasLimit": "0x7a120"
+      }
+    }
+  }
+}
