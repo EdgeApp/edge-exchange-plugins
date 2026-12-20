@@ -23,14 +23,16 @@ export const makeFakeToken = (
 
 /**
  * A wallet with one denomination and one address, enough for a swap plugin
- * to quote. `makeSpend` returns the spend's actions as the transaction.
+ * to quote. `makeSpend` returns the spend's actions as the transaction, and
+ * adds the spend to `spendLog`.
  */
 export const makeFakeWallet = (
   pluginId: string,
   currencyCode: string,
   address: string,
   multiplier: string,
-  allTokens: EdgeTokenMap = {}
+  allTokens: EdgeTokenMap = {},
+  spendLog: EdgeSpendInfo[] = []
 ): EdgeCurrencyWallet => {
   const currencyInfo = {
     pluginId,
@@ -49,6 +51,7 @@ export const makeFakeWallet = (
       return [{ addressType: 'publicAddress', publicAddress: address }]
     },
     async makeSpend(spendInfo: EdgeSpendInfo): Promise<EdgeTransaction> {
+      spendLog.push(spendInfo)
       return ({
         networkFee: '0',
         savedAction: spendInfo.savedAction,

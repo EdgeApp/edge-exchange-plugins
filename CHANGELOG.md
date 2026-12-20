@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- fixed: Max ETH swaps to new deposit addresses with Houdini, NYM and Swapter after the Glamsterdam upgrade
+- fixed: Gas limit for ETH deposits with THORChain, Maya and SwapKit after the Glamsterdam upgrade
+
 ## 2.65.1 (2026-12-27)
 
 - fixed: Rebuild the npm package from the released sources, because 2.65.0 was published with an outdated build that lacks newer swap plugins
