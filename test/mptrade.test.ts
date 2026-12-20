@@ -1075,6 +1075,42 @@ describe('mptrade fetchSwapQuote getAction error classification', function () {
     )
   })
 
+  it('maps a token the provider will not trade to SwapCurrencyError', async function () {
+    // "too small" in the first message would otherwise read as a minimum.
+    const bodies = [
+      errorBody(
+        'TOKEN_LOW_LIQUIDITY_OR_MARKET_CAP',
+        `Token 0x${LONGTAIL} on chain 1 has low liquidity or its market cap is too small to be supported.`
+      ),
+      errorBody('TOKEN_NOT_SUPPORTED', 'Token not supported.')
+    ]
+    for (const body of bodies) {
+      await expectErrorName(
+        makePlugin(body),
+        usdcRequest(),
+        'SwapCurrencyError'
+      )
+    }
+  })
+
+  it('leaves a fee rejection a plain Error, not a limit error', async function () {
+    // "too high" and "too large" describe the fee. Read as a limit, they would
+    // tell the user to lower an amount that is already too small.
+    const bodies = [
+      errorBody(
+        'EXCESSIVE_RELAYER_FEE',
+        'The relayer fee (50.0% of the input amount) is too high to execute this swap.'
+      ),
+      errorBody(
+        'EXCESSIVE_FEE',
+        'The inputted flat fee is too large (over 50% of tx input).'
+      )
+    ]
+    for (const body of bodies) {
+      await expectErrorName(makePlugin(body), usdcRequest(), 'Error')
+    }
+  })
+
   it('ranks a limit failure as a limit error even when it names the route', async function () {
     // Limit keywords are checked before the currency keywords, so a message
     // mentioning the route does not hide the actionable below-limit error.

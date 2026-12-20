@@ -519,6 +519,8 @@ const CURRENCY_ERROR_CODES = new Set([
   'INVALID_DESTINATION_TOKEN',
   'INVALID_SOURCE_TOKEN',
   'NO_AVAILABLE_ROUTE',
+  'TOKEN_LOW_LIQUIDITY_OR_MARKET_CAP',
+  'TOKEN_NOT_SUPPORTED',
   'UNSUPPORTED_NETWORK',
   'UNSUPPORTED_NETWORK_PAIR',
   'UNSUPPORTED_NETWORK_TOKEN_PAIR',
@@ -532,9 +534,14 @@ const ABOVE_LIMIT_CODES = new Set(['AMOUNT_TOO_HIGH'])
  * actually quote, instead of reading as an unsupported pair. `WALLET_SCREENED`
  * is deliberate rather than unmapped: it is a compliance rejection of the
  * wallet, which no Edge swap error describes, and calling it a geo restriction
- * would tell the user the wrong thing about why.
+ * would tell the user the wrong thing about why. The two fee codes mean the
+ * amount is too small to carry the route's fee, but they name no minimum, and
+ * the core ranks a limit error without an amount above another provider's real
+ * limit.
  */
 const PROVIDER_ERROR_CODES = new Set([
+  'EXCESSIVE_FEE',
+  'EXCESSIVE_RELAYER_FEE',
   'INSUFFICIENT_LIQUIDITY',
   'INTERNAL_SERVER_ERROR',
   'WALLET_SCREENED'
