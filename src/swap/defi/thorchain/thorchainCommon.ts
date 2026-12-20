@@ -58,6 +58,12 @@ import {
 export const EXPIRATION_MS = 1000 * 60
 export const EXCHANGE_INFO_UPDATE_FREQ_MS = 60000
 export const EVM_SEND_GAS = '80000'
+/**
+ * The router forwards the deposit to the current vault, and a newly rotated
+ * vault has no Ethereum account yet. Creating it costs extra gas (EIP-2780):
+ * such a deposit measured 241,280 gas, against 55,954 for a funded vault.
+ */
+export const ETHEREUM_SEND_GAS = '300000'
 export const EVM_TOKEN_SEND_GAS = '80000'
 export const THOR_LIMIT_UNITS = '100000000'
 export const AFFILIATE_FEE_BASIS_DEFAULT = '50'
@@ -1559,7 +1565,7 @@ export const getGasLimit = (
 ): string | undefined => {
   if (CHAIN_TYPE_MAP[chain] === 'evm') {
     if (tokenId == null) {
-      return EVM_SEND_GAS
+      return chain === 'ETH' ? ETHEREUM_SEND_GAS : EVM_SEND_GAS
     } else {
       return EVM_TOKEN_SEND_GAS
     }

@@ -1,7 +1,10 @@
 import { assert } from 'chai'
 import { describe, it } from 'mocha'
 
-import { getVolatilitySpread } from '../src/swap/defi/thorchain/thorchainCommon'
+import {
+  getGasLimit,
+  getVolatilitySpread
+} from '../src/swap/defi/thorchain/thorchainCommon'
 
 describe(`getVolatilitySpread`, function () {
   it('bitcoin source', function () {
@@ -171,5 +174,21 @@ describe(`getVolatilitySpread`, function () {
       ]
     })
     assert.equal(result, '2')
+  })
+})
+
+describe('getGasLimit', function () {
+  it('covers an ETH deposit to a vault with no account', function () {
+    // Measured through the Maya router under the EIP-2780 gas rules:
+    assert.isAbove(Number(getGasLimit('ETH', null)), 241280)
+  })
+  it('leaves other EVM deposits alone', function () {
+    const usdc = 'a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48'
+    assert.equal(getGasLimit('AVAX', null), '80000')
+    assert.equal(getGasLimit('BSC', null), '80000')
+    assert.equal(getGasLimit('ETH', usdc), '80000')
+  })
+  it('sets no limit off EVM chains', function () {
+    assert.isUndefined(getGasLimit('BTC', null))
   })
 })

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- fixed: Max ETH swaps to new deposit addresses with Houdini, NYM and Swapter after the Glamsterdam upgrade
+- fixed: Gas limit for ETH deposits with THORChain and Maya after the Glamsterdam upgrade
+
 ## 2.64.1 (2026-12-16)
 
 - changed: (Godex) Send affiliate_id on the /info and /info-revert rate requests, as /transaction already does
