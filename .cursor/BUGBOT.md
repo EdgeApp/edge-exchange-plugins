@@ -78,6 +78,14 @@ The probe's spend targets the user's own address, which EVM engines reject with
 skipChecks: true
 ```
 
+### The Max Probe Pays the User's Own Address (`max-probe-own-address`)
+
+With no deposit address yet, the probe's spend target is the wallet's own
+address. On Ethereum, paying a new account costs about ten times the gas of
+paying an existing one, and `getMaxSwappable` reserves for that only when it
+recognizes the wallet's own address. A hard-coded or partner-supplied stand-in
+skips the reserve, and the real order then fails with insufficient funds.
+
 ### The Max Probe Must Not Throw Above-Limit (`max-probe-clamp-dont-throw`)
 
 The probe deliberately quotes the full pre-fee balance to find the ceiling. An

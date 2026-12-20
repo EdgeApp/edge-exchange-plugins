@@ -151,7 +151,10 @@ interface SpendCapture {
   memos?: EdgeMemo[]
   savedAction?: unknown
   /** The spendInfo `getMaxSwappable` priced, so the probe can be asserted. */
-  maxSpendInfo?: { skipChecks?: boolean }
+  maxSpendInfo?: {
+    skipChecks?: boolean
+    spendTargets: Array<{ publicAddress: string }>
+  }
 }
 
 const makeFakeWallet = (
@@ -523,6 +526,9 @@ interface ScriptedQuote {
   requiresApproval?: boolean
 }
 
+/** The scripted EVM source wallet's own address. */
+const EVM_OWN_ADDRESS = '0x1111111111111111111111111111111111111111'
+
 /** The router a scripted dex order asks the source wallet to call. */
 const DEX_ROUTER = '0x3333333333333333333333333333333333333333'
 
@@ -820,7 +826,7 @@ describe('houdini offline behaviors', function () {
       pluginId: 'sonic',
       currencyCode: 'S',
       decimals: 18,
-      address: '0x1111111111111111111111111111111111111111',
+      address: EVM_OWN_ADDRESS,
       balance: SONIC_NATIVE_AMOUNT,
       evmChainId: 146
     },
@@ -986,9 +992,7 @@ describe('houdini offline behaviors', function () {
 
     const orderBody = JSON.parse(run.orderBodies[0])
     expect(orderBody.quoteId).equals('q-dex')
-    expect(orderBody.addressFrom).equals(
-      '0x1111111111111111111111111111111111111111'
-    )
+    expect(orderBody.addressFrom).equals(EVM_OWN_ADDRESS)
     expect(capture.depositAddress).equals(DEX_ROUTER)
     expect(capture.nativeAmount).equals(SONIC_NATIVE_AMOUNT)
     expect(capture.memos).deep.equals([{ type: 'hex', value: 'abcdef' }])
@@ -1507,6 +1511,37 @@ describe('houdini offline behaviors', function () {
     await quoteSonicToStellar(run, { quoteFor: 'max' })
 
     expect(capture.maxSpendInfo?.skipChecks).equals(true)
+    expect(capture.maxSpendInfo?.spendTargets[0].publicAddress).equals(
+      EVM_OWN_ADDRESS
+    )
+  })
+
+  it('prices a max ETH swap against an address with no account', async function () {
+    // Creating the recipient's account costs extra gas on Ethereum, and a
+    // deposit address may be new, so the probe cannot price the user's own
+    // address there.
+    const ethWallet = makeFakeWallet(
+      {
+        pluginId: 'ethereum',
+        currencyCode: 'ETH',
+        decimals: 18,
+        address: EVM_OWN_ADDRESS,
+        balance: SONIC_NATIVE_AMOUNT,
+        evmChainId: 1
+      },
+      capture
+    )
+    const run = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [privateQuote]
+    })
+    await quoteSonicToStellar(run, { fromWallet: ethWallet, quoteFor: 'max' })
+
+    const probeAddress = capture.maxSpendInfo?.spendTargets[0].publicAddress
+    expect(probeAddress).matches(/^0x[0-9a-f]{40}$/)
+    expect(probeAddress).not.equals(EVM_OWN_ADDRESS)
+    expect(capture.depositAddress).equals('DEPOSIT_ADDRESS')
+    expect(run.orderBodies[0]).contains(EVM_OWN_ADDRESS)
   })
 
   it('clamps an above-limit balance on the max probe instead of throwing', async function () {
@@ -1520,7 +1555,7 @@ describe('houdini offline behaviors', function () {
         pluginId: 'sonic',
         currencyCode: 'S',
         decimals: 18,
-        address: '0x1111111111111111111111111111111111111111',
+        address: EVM_OWN_ADDRESS,
         balance: SONIC_NATIVE_AMOUNT,
         maxSpendable: '900000000000000000000'
       },

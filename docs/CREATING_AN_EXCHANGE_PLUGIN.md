@@ -147,6 +147,10 @@ Each of these has broken a shipped plugin:
 - **The probe must not create an order.** Otherwise every max swap creates and
   abandons a live order, which also burns the budget of any provider that
   rate-limits order creation.
+- **The probe must pay the user's own address, never another stand-in.** An ETH
+  transfer that creates its recipient's account costs about 210,000 gas instead
+  of 21,000 (EIP-2780). `getMaxSwappable` recognizes the wallet's own address
+  and prices a new account there. It cannot recognize any other stand-in.
 - **`skipChecks: true` on the probe's `spendInfo`.** The probe targets the
   user's own address, which EVM engines reject with `SpendToSelfError` because
   the public key *is* the address. That error escapes `getMaxSwappable` and
@@ -533,6 +537,7 @@ same conventions phrased as review rules.
 - [ ] The probe creates no order, or a comment explains why the provider makes
       that impossible
 - [ ] The probe's `spendInfo` sets `skipChecks: true`
+- [ ] The probe pays the user's own address, not another stand-in
 - [ ] The probe clamps rather than throwing `SwapAboveLimitError`
 
 **Errors**

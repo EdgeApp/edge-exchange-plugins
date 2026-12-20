@@ -1046,7 +1046,7 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       // That holds for an exchange route, whose deposit is a plain transfer. A
       // dex route is a contract call, and its target and calldata exist only
       // on a created order, so a probe whose best route is dex prices a
-      // transfer and reserves too little gas. A max request over a dex-only
+      // transfer and can reserve too little gas. A max request over a dex-only
       // pair therefore fails at `makeSpend` with insufficient funds, before
       // anything is signed, and an entered amount is the way through.
       const best = inRangeQuotes[0]

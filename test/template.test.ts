@@ -39,6 +39,8 @@ const USDC_MULTIPLIER = '1000000'
 
 const ETH_BALANCE = '1000000000000000000' // 1 ETH
 const ETH_FEE = '196600000000000'
+/** What the same transfer costs when it creates the recipient's account. */
+const NEW_ACCOUNT_ETH_FEE = '1966000000000000'
 const USDC_BALANCE = '14009000' // 14.009 USDC
 
 /**
@@ -121,7 +123,10 @@ const makeFakeWallet = (opts: FakeWalletOpts): EdgeCurrencyWallet => {
       // Matches the Ethereum engine: the token branch spends the whole token
       // balance (the fee comes out of the parent currency), while the native
       // branch holds back the network fee.
-      return spendInfo.tokenId == null ? sub(balance, ETH_FEE) : balance
+      if (spendInfo.tokenId != null) return balance
+      // Only the wallet's own address has an account on this fake chain:
+      const isNewAccount = spendInfo.spendTargets[0].publicAddress !== address
+      return sub(balance, isNewAccount ? NEW_ACCOUNT_ETH_FEE : ETH_FEE)
     },
     async makeSpend(spendInfo: EdgeSpendInfo): Promise<EdgeTransaction> {
       checkSpend(spendInfo)
@@ -266,10 +271,10 @@ describe('template max quotes', function () {
       true,
       'the max probe must set skipChecks'
     )
-    assert.equal(probeSpend.spendTargets[0].publicAddress, ETH_ADDRESS)
-    // The quote is sized to the balance minus the network fee, not the raw
-    // balance the request arrived with.
-    assert.equal(quote.fromNativeAmount, sub(ETH_BALANCE, ETH_FEE))
+    assert.notEqual(probeSpend.spendTargets[0].publicAddress, ETH_ADDRESS)
+    // The quote is sized to the balance minus the fee for paying a new deposit
+    // address, not the raw balance the request arrived with.
+    assert.equal(quote.fromNativeAmount, sub(ETH_BALANCE, NEW_ACCOUNT_ETH_FEE))
   })
 
   it('creates exactly one order across a max swap', async function () {
@@ -356,7 +361,7 @@ describe('template max quotes', function () {
       { infoPayload: {} }
     )
 
-    assert.equal(quote.fromNativeAmount, sub(ETH_BALANCE, ETH_FEE))
+    assert.equal(quote.fromNativeAmount, sub(ETH_BALANCE, NEW_ACCOUNT_ETH_FEE))
   })
 
   it('still throws above-limit on an explicit from request', async function () {
