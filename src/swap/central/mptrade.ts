@@ -12,6 +12,7 @@ import {
 } from 'cleaners'
 import {
   EdgeCorePluginOptions,
+  EdgeFetchResponse,
   EdgeMemo,
   EdgeSpendInfo,
   EdgeSwapInfo,
@@ -100,13 +101,13 @@ const asInitOptions = asObject({
 const MPTRADE_API_URL = 'https://api-v2.swaps.xyz/api'
 const NATIVE_TOKEN_ADDRESS = '0x0000000000000000000000000000000000000000'
 // MoonPay Trade quotes are time-sensitive on-chain routes; keep them
-// short-lived.
+// short-lived. How long a `fixed-rate` quote stays locked is undocumented.
 const EXPIRATION_MS = 1000 * 60
 // Slippage tiers in basis points, per MoonPay Trade's own guidance: stables
 // need no more than 10, major assets 50, and the long tail 100. The band is not
 // a display nicety here. A fixed quote publishes `amountOutMin`, which IS the
 // amount Edge commits to, so a tighter band directly raises the number the user
-// is guaranteed to receive (see `isMpTradeFixedRoute`).
+// is guaranteed to receive (see `isMpTradeFixedQuote`).
 const SLIPPAGE_BPS_STABLE = 10
 const SLIPPAGE_BPS_MAJOR = 50
 const SLIPPAGE_BPS_DEFAULT = 100
@@ -337,17 +338,24 @@ export const resolveSlippageBps = (
   )
 
 /**
- * Whether a route's `amountOutMin` is enforced on chain, which is the only case
- * Edge may present the quote as fixed.
+ * The rate mode a `getAction` request asks for. `fixed-rate` returns only
+ * routes that guarantee their rate, and `standard` is floating. No response
+ * field says which one answered, so the request is the only record of it.
+ */
+export type MpTradeFlow = 'fixed-rate' | 'standard'
+
+/**
+ * Whether a route's `amountOutMin` is enforced on chain, which makes its quote
+ * fixed on either flow.
  *
- * The API makes no rate guarantee of its own: `amountOut` is the "expected"
- * payout and `amountOutMin` only the slippage floor, and there is no parameter
- * that selects a fixed-rate flow. A same-chain EVM or Solana route enforces
- * that floor itself, because the swap settles inside the user's own
- * transaction and reverts if it would pay less. Every other route settles
- * after the user's transaction, through a bridge or a deposit address the
- * provider operates, and its payout can land below the floor. An ETH-to-XMR
- * order quoted at a 7.8984257 XMR floor paid 7.87781621 XMR.
+ * The `standard` flow makes no rate guarantee of its own: `amountOut` is the
+ * "expected" payout and `amountOutMin` only the slippage floor. A same-chain
+ * EVM or Solana route enforces that floor itself, because the swap settles
+ * inside the user's own transaction and reverts if it would pay less. Every
+ * other route settles after the user's transaction, through a bridge or a
+ * deposit address the provider operates, and its payout can land below the
+ * floor. A standard ETH-to-XMR order quoted at a 7.8984257 XMR floor paid
+ * 7.87781621 XMR.
  */
 export const isMpTradeFixedRoute = (
   fromPluginId: string,
@@ -355,6 +363,18 @@ export const isMpTradeFixedRoute = (
   vmId: string
 ): boolean =>
   fromPluginId === toPluginId && (vmId === 'evm' || vmId === 'solana')
+
+/**
+ * Whether Edge may present a quote as fixed: either MoonPay Trade guarantees
+ * the rate, or the user's own transaction enforces the floor.
+ */
+export const isMpTradeFixedQuote = (
+  flow: MpTradeFlow,
+  fromPluginId: string,
+  toPluginId: string,
+  vmId: string
+): boolean =>
+  flow === 'fixed-rate' || isMpTradeFixedRoute(fromPluginId, toPluginId, vmId)
 
 export type MpTradeAction = ReturnType<typeof asMpTradeAction>
 type MpTradeError = ReturnType<typeof asMpTradeError>
@@ -379,6 +399,14 @@ interface MpTradeRoute {
   swapAmount: string
 }
 
+/** One `getAction` reply, with the flow that was requested. */
+interface MpTradeActionReply {
+  flow: MpTradeFlow
+  response: EdgeFetchResponse
+  responseJson: unknown
+  swapError?: MpTradeError
+}
+
 /** Source-chain VMs this plugin knows how to execute. */
 const SUPPORTED_VM_IDS = ['evm', 'solana', 'alt-vm']
 
@@ -388,6 +416,8 @@ const SUPPORTED_VM_IDS = ['evm', 'solana', 'alt-vm']
  */
 export interface MpTradeSpendContext {
   action: MpTradeAction
+  /** The flow the action was requested with. */
+  flow: MpTradeFlow
   /** The registration that quoted the route; recorded on the saved action. */
   swapInfo: EdgeSwapInfo
   fromPluginId: string
@@ -420,6 +450,7 @@ export const makeMpTradeSpendInfo = (
 ): EdgeSpendInfo => {
   const {
     action,
+    flow,
     swapInfo,
     fromPluginId,
     toPluginId,
@@ -430,7 +461,7 @@ export const makeMpTradeSpendInfo = (
     toWalletId
   } = context
   const { txId, amountIn, amountOut, amountOutMin, vmId } = action
-  const isFixed = isMpTradeFixedRoute(fromPluginId, toPluginId, vmId)
+  const isFixed = isMpTradeFixedQuote(flow, fromPluginId, toPluginId, vmId)
 
   let fromNativeAmount: string
   let publicAddress: string
@@ -501,10 +532,10 @@ export const makeMpTradeSpendInfo = (
       swapInfo,
       orderId: txId,
       orderUri: ORDER_URI + txId,
-      // A fixed route quotes `amountOutMin`, the floor its own transaction
-      // enforces: the user may receive more and can never receive less. Any
-      // other route quotes the expected `amountOut` as an estimate, since
-      // nothing on chain holds its payout to the floor.
+      // A fixed quote shows `amountOutMin`, the amount that is guaranteed: a
+      // `fixed-rate` reply can still expect to pay more than that. Any other
+      // quote shows the expected `amountOut` as an estimate, since nothing
+      // holds its payout to the floor.
       isEstimate: !isFixed,
       toAsset: {
         pluginId: toPluginId,
@@ -564,6 +595,31 @@ const PROVIDER_ERROR_CODES = new Set([
   'INSUFFICIENT_LIQUIDITY',
   'INTERNAL_SERVER_ERROR',
   'WALLET_SCREENED'
+])
+
+/**
+ * Codes that reject the `fixed-rate` flow for the amount or the route, where
+ * the `standard` flow can still quote. The second request exists because
+ * MoonPay Trade has no way to ask which flows serve a route, or between which
+ * amounts: `getPaths` takes no `flow` and reports no rate type. It has already
+ * confirmed the pair, which leaves the flow as what does not serve it. Every
+ * other code would answer the same on either flow: the request itself is
+ * invalid, the caller is refused, or the provider is failing. An unpublished
+ * code is not retried.
+ */
+const FIXED_RATE_FALLBACK_CODES = new Set([
+  'AMOUNT_TOO_HIGH',
+  'AMOUNT_TOO_LOW',
+  'EXCESSIVE_FEE',
+  'EXCESSIVE_RELAYER_FEE',
+  'INSUFFICIENT_LIQUIDITY',
+  'NO_AVAILABLE_ROUTE',
+  'TOKEN_LOW_LIQUIDITY_OR_MARKET_CAP',
+  'TOKEN_NOT_SUPPORTED',
+  'UNSUPPORTED_NETWORK',
+  'UNSUPPORTED_NETWORK_PAIR',
+  'UNSUPPORTED_NETWORK_TOKEN_PAIR',
+  'UNSUPPORTED_SWAP_DIRECTION'
 ])
 
 // Fallback for a code outside the published enum, applied only to a 4xx (see
@@ -895,26 +951,44 @@ export function makeMpTradeBasedPlugin(
     const fromAddress = await getAddress(fromWallet)
     const toAddress = await getAddress(toWallet)
 
-    const params = makeQueryParams({
-      actionType: 'swap-action',
-      sender: fromAddress,
-      recipient: toAddress,
-      refundTo: fromAddress,
-      srcChainId: fromChainId,
-      srcToken: fromTokenAddress,
-      dstChainId: toChainId,
-      dstToken: toTokenAddress,
-      amount: swapAmount,
-      swapDirection: 'exact-amount-in',
-      slippage: String(slippageBps)
-    })
+    const requestAction = async (
+      flow: MpTradeFlow
+    ): Promise<MpTradeActionReply> => {
+      const params = makeQueryParams({
+        actionType: 'swap-action',
+        sender: fromAddress,
+        recipient: toAddress,
+        refundTo: fromAddress,
+        srcChainId: fromChainId,
+        srcToken: fromTokenAddress,
+        dstChainId: toChainId,
+        dstToken: toTokenAddress,
+        amount: swapAmount,
+        swapDirection: 'exact-amount-in',
+        slippage: String(slippageBps),
+        flow
+      })
+      const response = await fetchCors(
+        `${MPTRADE_API_URL}/getAction?${params}`,
+        { headers }
+      )
+      const responseJson = await response.json()
+      const swapError = asMaybe(asMpTradeError)(responseJson)
+      return { flow, response, responseJson, swapError }
+    }
 
-    const response = await fetchCors(`${MPTRADE_API_URL}/getAction?${params}`, {
-      headers
-    })
-    const responseJson = await response.json()
+    // The core ranks every fixed quote above every estimate, so ask for a
+    // guaranteed rate first. When both flows refuse, the standard reply is the
+    // one reported, because its limits are the wider ones.
+    let reply = await requestAction('fixed-rate')
+    if (
+      reply.swapError != null &&
+      FIXED_RATE_FALLBACK_CODES.has(reply.swapError.error.code)
+    ) {
+      reply = await requestAction('standard')
+    }
 
-    const swapError = asMaybe(asMpTradeError)(responseJson)
+    const { flow, response, responseJson, swapError } = reply
     if (swapError != null) {
       throwMpTradeError(
         swapInfo,
@@ -986,6 +1060,7 @@ export function makeMpTradeBasedPlugin(
 
     const spendInfo = makeMpTradeSpendInfo({
       action,
+      flow,
       swapInfo,
       fromPluginId,
       toPluginId,
@@ -997,8 +1072,10 @@ export function makeMpTradeBasedPlugin(
     })
 
     // A variable quote shows the expected payout, so the slippage floor is
-    // advertised beside it as the minimum. A fixed quote already IS the floor.
-    const minReceiveAmount = isMpTradeFixedRoute(
+    // advertised beside it as the minimum. A fixed quote already shows
+    // `amountOutMin`.
+    const minReceiveAmount = isMpTradeFixedQuote(
+      flow,
       fromPluginId,
       toPluginId,
       action.vmId
