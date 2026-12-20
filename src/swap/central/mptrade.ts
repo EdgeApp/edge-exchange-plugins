@@ -1,4 +1,4 @@
-import { ceil, floor, gt, lt, mul } from 'biggystring'
+import { ceil, floor, gt, lt, max, mul } from 'biggystring'
 import {
   asArray,
   asBoolean,
@@ -12,6 +12,7 @@ import {
 } from 'cleaners'
 import {
   EdgeCorePluginOptions,
+  EdgeFetchResponse,
   EdgeMemo,
   EdgeSpendInfo,
   EdgeSwapInfo,
@@ -100,13 +101,13 @@ const asInitOptions = asObject({
 const MPTRADE_API_URL = 'https://api-v2.swaps.xyz/api'
 const NATIVE_TOKEN_ADDRESS = '0x0000000000000000000000000000000000000000'
 // MoonPay Trade quotes are time-sensitive on-chain routes; keep them
-// short-lived.
+// short-lived. How long a `fixed-rate` quote stays locked is undocumented.
 const EXPIRATION_MS = 1000 * 60
 // Slippage tiers in basis points, per MoonPay Trade's own guidance: stables
 // need no more than 10, major assets 50, and the long tail 100. The band is not
 // a display nicety here. A fixed quote publishes `amountOutMin`, which IS the
 // amount Edge commits to, so a tighter band directly raises the number the user
-// is guaranteed to receive (see `isMpTradeFixedRoute`).
+// is guaranteed to receive (see `isMpTradeFixedQuote`).
 const SLIPPAGE_BPS_STABLE = 10
 const SLIPPAGE_BPS_MAJOR = 50
 const SLIPPAGE_BPS_DEFAULT = 100
@@ -147,6 +148,14 @@ const MAJOR_CURRENCY_CODES = new Set([
 // runs, so a transient failure is worth retrying, but `approve` waits on this
 // budget, so it stays under four seconds.
 const REGISTER_RETRY_DELAYS_MS = [250, 500, 1000, 2000]
+
+// A swap behind an approval is built before the approval is mined, so nodes
+// cannot estimate its gas, and `getAction` reports none. Calldata carries every
+// hop of the route, so its size bounds the gas: across 192 live quotes on nine
+// chains, this limit was 1.15 to 4.2 times what the router call needed, which
+// ran from 0.38 to 5.4 million.
+const APPROVED_SWAP_GAS_PER_BYTE = '600'
+const APPROVED_SWAP_MIN_GAS = '1500000'
 
 // MoonPay Trade explorer base for the saved swap action.
 const ORDER_URI = 'https://scan.swaps.xyz/transactions/'
@@ -244,10 +253,21 @@ const asMpTradePaths = asObject({
   paths: asArray(asMpTradePath)
 })
 
+/**
+ * The limit a rejected amount was measured against, as a JSON number in whole
+ * source tokens. Read through `asMaybe` at both levels, since a rejection is
+ * worth classifying whatever shape its details take.
+ */
+const asMpTradeErrorDetails = asObject({
+  minAmount: asMaybe(asNumber),
+  maxAmount: asMaybe(asNumber)
+})
+
 const asMpTradeError = asObject({
   success: asValue(false),
   error: asObject({
     code: asString,
+    details: asMaybe(asMpTradeErrorDetails),
     message: asOptional(asString, ''),
     statusCode: asOptional(asNumber)
   })
@@ -318,17 +338,24 @@ export const resolveSlippageBps = (
   )
 
 /**
- * Whether a route's `amountOutMin` is enforced on chain, which is the only case
- * Edge may present the quote as fixed.
+ * The rate mode a `getAction` request asks for. `fixed-rate` returns only
+ * routes that guarantee their rate, and `standard` is floating. No response
+ * field says which one answered, so the request is the only record of it.
+ */
+export type MpTradeFlow = 'fixed-rate' | 'standard'
+
+/**
+ * Whether a route's `amountOutMin` is enforced on chain, which makes its quote
+ * fixed on either flow.
  *
- * The API makes no rate guarantee of its own: `amountOut` is the "expected"
- * payout and `amountOutMin` only the slippage floor, and there is no parameter
- * that selects a fixed-rate flow. A same-chain EVM or Solana route enforces
- * that floor itself, because the swap settles inside the user's own
- * transaction and reverts if it would pay less. Every other route settles
- * after the user's transaction, through a bridge or a deposit address the
- * provider operates, and its payout can land below the floor. An ETH-to-XMR
- * order quoted at a 7.8984257 XMR floor paid 7.87781621 XMR.
+ * The `standard` flow makes no rate guarantee of its own: `amountOut` is the
+ * "expected" payout and `amountOutMin` only the slippage floor. A same-chain
+ * EVM or Solana route enforces that floor itself, because the swap settles
+ * inside the user's own transaction and reverts if it would pay less. Every
+ * other route settles after the user's transaction, through a bridge or a
+ * deposit address the provider operates, and its payout can land below the
+ * floor. A standard ETH-to-XMR order quoted at a 7.8984257 XMR floor paid
+ * 7.87781621 XMR.
  */
 export const isMpTradeFixedRoute = (
   fromPluginId: string,
@@ -336,6 +363,18 @@ export const isMpTradeFixedRoute = (
   vmId: string
 ): boolean =>
   fromPluginId === toPluginId && (vmId === 'evm' || vmId === 'solana')
+
+/**
+ * Whether Edge may present a quote as fixed: either MoonPay Trade guarantees
+ * the rate, or the user's own transaction enforces the floor.
+ */
+export const isMpTradeFixedQuote = (
+  flow: MpTradeFlow,
+  fromPluginId: string,
+  toPluginId: string,
+  vmId: string
+): boolean =>
+  flow === 'fixed-rate' || isMpTradeFixedRoute(fromPluginId, toPluginId, vmId)
 
 export type MpTradeAction = ReturnType<typeof asMpTradeAction>
 type MpTradeError = ReturnType<typeof asMpTradeError>
@@ -354,8 +393,18 @@ interface MpTradeRoute {
   toChainId: string
   fromTokenAddress: string
   toTokenAddress: string
-  /** The requested amount, clamped to the route ceiling on a max request. */
+  /** The source token's decimals, which scale the limits `getAction` reports. */
+  fromDecimals: number
+  /** The requested amount, clamped to the published maximum on a max request. */
   swapAmount: string
+}
+
+/** One `getAction` reply, with the flow that was requested. */
+interface MpTradeActionReply {
+  flow: MpTradeFlow
+  response: EdgeFetchResponse
+  responseJson: unknown
+  swapError?: MpTradeError
 }
 
 /** Source-chain VMs this plugin knows how to execute. */
@@ -367,6 +416,8 @@ const SUPPORTED_VM_IDS = ['evm', 'solana', 'alt-vm']
  */
 export interface MpTradeSpendContext {
   action: MpTradeAction
+  /** The flow the action was requested with. */
+  flow: MpTradeFlow
   /** The registration that quoted the route; recorded on the saved action. */
   swapInfo: EdgeSwapInfo
   fromPluginId: string
@@ -385,7 +436,8 @@ export interface MpTradeSpendContext {
  *
  * - `evm`: send `tx.data` calldata to the router at `tx.to`. A native source
  *   funds the router with `tx.value`; an ERC20 source must first approve
- *   `tx.to` (see the plugin's `fetchSwapQuoteInner`).
+ *   `tx.to` (see the plugin's `fetchSwapQuoteInner`) and sets its own gas
+ *   limit, since the engine's fallback is sized for a token transfer.
  * - `solana`: hand the engine the unsigned transaction; the spend target is
  *   descriptive only.
  * - `alt-vm`: pay `tx.value` to the deposit address at `tx.to`, carrying
@@ -398,6 +450,7 @@ export const makeMpTradeSpendInfo = (
 ): EdgeSpendInfo => {
   const {
     action,
+    flow,
     swapInfo,
     fromPluginId,
     toPluginId,
@@ -408,12 +461,13 @@ export const makeMpTradeSpendInfo = (
     toWalletId
   } = context
   const { txId, amountIn, amountOut, amountOutMin, vmId } = action
-  const isFixed = isMpTradeFixedRoute(fromPluginId, toPluginId, vmId)
+  const isFixed = isMpTradeFixedQuote(flow, fromPluginId, toPluginId, vmId)
 
   let fromNativeAmount: string
   let publicAddress: string
   let memos: EdgeMemo[] = []
   let otherParams: EdgeSpendInfo['otherParams']
+  let gasLimit: string | undefined
 
   switch (vmId) {
     case 'solana': {
@@ -446,6 +500,13 @@ export const makeMpTradeSpendInfo = (
       // the engine build a data field of `0x` for no reason.
       const data = tx.data.replace(/^0x/, '')
       if (data !== '') memos = [{ type: 'hex', value: data }]
+      if (fromTokenId != null && action.requiresTokenApproval) {
+        const byteLength = Math.ceil(data.length / 2).toString()
+        gasLimit = max(
+          APPROVED_SWAP_MIN_GAS,
+          mul(byteLength, APPROVED_SWAP_GAS_PER_BYTE)
+        )
+      }
       break
     }
   }
@@ -460,7 +521,9 @@ export const makeMpTradeSpendInfo = (
     ],
     memos,
     ...(otherParams == null ? {} : { otherParams }),
-    networkFeeOption: 'high',
+    ...(gasLimit == null
+      ? { networkFeeOption: 'high' }
+      : { networkFeeOption: 'custom', customNetworkFee: { gasLimit } }),
     assetAction: {
       assetActionType: 'swap'
     },
@@ -469,10 +532,10 @@ export const makeMpTradeSpendInfo = (
       swapInfo,
       orderId: txId,
       orderUri: ORDER_URI + txId,
-      // A fixed route quotes `amountOutMin`, the floor its own transaction
-      // enforces: the user may receive more and can never receive less. Any
-      // other route quotes the expected `amountOut` as an estimate, since
-      // nothing on chain holds its payout to the floor.
+      // A fixed quote shows `amountOutMin`, the amount that is guaranteed: a
+      // `fixed-rate` reply can still expect to pay more than that. Any other
+      // quote shows the expected `amountOut` as an estimate, since nothing
+      // holds its payout to the floor.
       isEstimate: !isFixed,
       toAsset: {
         pluginId: toPluginId,
@@ -506,6 +569,8 @@ const CURRENCY_ERROR_CODES = new Set([
   'INVALID_DESTINATION_TOKEN',
   'INVALID_SOURCE_TOKEN',
   'NO_AVAILABLE_ROUTE',
+  'TOKEN_LOW_LIQUIDITY_OR_MARKET_CAP',
+  'TOKEN_NOT_SUPPORTED',
   'UNSUPPORTED_NETWORK',
   'UNSUPPORTED_NETWORK_PAIR',
   'UNSUPPORTED_NETWORK_TOKEN_PAIR',
@@ -519,12 +584,42 @@ const ABOVE_LIMIT_CODES = new Set(['AMOUNT_TOO_HIGH'])
  * actually quote, instead of reading as an unsupported pair. `WALLET_SCREENED`
  * is deliberate rather than unmapped: it is a compliance rejection of the
  * wallet, which no Edge swap error describes, and calling it a geo restriction
- * would tell the user the wrong thing about why.
+ * would tell the user the wrong thing about why. The two fee codes mean the
+ * amount is too small to carry the route's fee, but they name no minimum, and
+ * the core ranks a limit error without an amount above another provider's real
+ * limit.
  */
 const PROVIDER_ERROR_CODES = new Set([
+  'EXCESSIVE_FEE',
+  'EXCESSIVE_RELAYER_FEE',
   'INSUFFICIENT_LIQUIDITY',
   'INTERNAL_SERVER_ERROR',
   'WALLET_SCREENED'
+])
+
+/**
+ * Codes that reject the `fixed-rate` flow for the amount or the route, where
+ * the `standard` flow can still quote. The second request exists because
+ * MoonPay Trade has no way to ask which flows serve a route, or between which
+ * amounts: `getPaths` takes no `flow` and reports no rate type. It has already
+ * confirmed the pair, which leaves the flow as what does not serve it. Every
+ * other code would answer the same on either flow: the request itself is
+ * invalid, the caller is refused, or the provider is failing. An unpublished
+ * code is not retried.
+ */
+const FIXED_RATE_FALLBACK_CODES = new Set([
+  'AMOUNT_TOO_HIGH',
+  'AMOUNT_TOO_LOW',
+  'EXCESSIVE_FEE',
+  'EXCESSIVE_RELAYER_FEE',
+  'INSUFFICIENT_LIQUIDITY',
+  'NO_AVAILABLE_ROUTE',
+  'TOKEN_LOW_LIQUIDITY_OR_MARKET_CAP',
+  'TOKEN_NOT_SUPPORTED',
+  'UNSUPPORTED_NETWORK',
+  'UNSUPPORTED_NETWORK_PAIR',
+  'UNSUPPORTED_NETWORK_TOKEN_PAIR',
+  'UNSUPPORTED_SWAP_DIRECTION'
 ])
 
 // Fallback for a code outside the published enum, applied only to a 4xx (see
@@ -563,10 +658,11 @@ const CURRENCY_ERROR_KEYWORDS = [
 ]
 
 /**
- * Scale a decimal `getPaths` limit into the source token's base units, which is
- * what every amount on an `EdgeSwapRequest` is expressed in. A token with few
- * decimals can leave a fractional residue, so a floor limit rounds UP and a
- * ceiling limit rounds DOWN — neither may widen the range the route allows.
+ * Scale a limit in whole source tokens, as `getPaths` and a `getAction`
+ * rejection both report it, into the base units every `EdgeSwapRequest` amount
+ * uses. A token with few decimals can leave a fractional residue. A floor limit
+ * rounds UP and a ceiling limit rounds DOWN, because neither may widen the
+ * range the route allows.
  */
 const limitToNative = (
   limit: string,
@@ -580,27 +676,39 @@ const limitToNative = (
 /**
  * Translate a MoonPay Trade error response into the closest Edge swap error,
  * classifying on the published `code`. `status` is the HTTP status the body
- * arrived with, used only by the keyword fallback.
+ * arrived with, used only by the keyword fallback. `fromDecimals` scales the
+ * limit a rejection names; without it, or without a limit above zero, the limit
+ * error carries no amount.
  */
 const throwMpTradeError = (
   swapInfo: EdgeSwapInfo,
   swapError: MpTradeError,
   request: EdgeSwapRequestPlugin,
   endpoint: string,
-  status: number
+  status: number,
+  fromDecimals?: number
 ): never => {
-  const { code, message, statusCode } = swapError.error
+  const { code, details, message, statusCode } = swapError.error
   const providerError = new Error(
     `MoonPay Trade ${endpoint} failed: ${code}${
       message !== '' ? ` (${message})` : ''
     }`
   )
+  const toNativeLimit = (
+    limit: number | undefined,
+    roundUp: boolean
+  ): string | undefined =>
+    fromDecimals == null || limit == null || limit <= 0
+      ? undefined
+      : limitToNative(String(limit), fromDecimals, roundUp)
+  const nativeMin = toNativeLimit(details?.minAmount, true)
+  const nativeMax = toNativeLimit(details?.maxAmount, false)
 
   if (BELOW_LIMIT_CODES.has(code)) {
-    throw new SwapBelowLimitError(swapInfo, undefined, 'from')
+    throw new SwapBelowLimitError(swapInfo, nativeMin, 'from')
   }
   if (ABOVE_LIMIT_CODES.has(code)) {
-    throw new SwapAboveLimitError(swapInfo, undefined, 'from')
+    throw new SwapAboveLimitError(swapInfo, nativeMax, 'from')
   }
   if (code === 'GEO_BLOCKED') {
     throw new SwapPermissionError(swapInfo, 'geoRestriction')
@@ -619,10 +727,10 @@ const throwMpTradeError = (
 
   const upper = `${code} ${message}`.toUpperCase()
   if (BELOW_LIMIT_KEYWORDS.some(keyword => upper.includes(keyword))) {
-    throw new SwapBelowLimitError(swapInfo, undefined, 'from')
+    throw new SwapBelowLimitError(swapInfo, nativeMin, 'from')
   }
   if (ABOVE_LIMIT_KEYWORDS.some(keyword => upper.includes(keyword))) {
-    throw new SwapAboveLimitError(swapInfo, undefined, 'from')
+    throw new SwapAboveLimitError(swapInfo, nativeMax, 'from')
   }
   if (CURRENCY_ERROR_KEYWORDS.some(keyword => upper.includes(keyword))) {
     throw new SwapCurrencyError(swapInfo, request)
@@ -693,10 +801,11 @@ export function makeMpTradeBasedPlugin(
 
   /**
    * Everything `getPaths` settles about a pair: whether a route exists at all,
-   * and what amount that route will accept. `getAction` answers both only by
-   * failing, so asking first turns an unsupported pair or an out-of-bounds
-   * amount into the typed error the core ranks against the other providers
-   * instead of a generic route failure.
+   * and the smallest amount it will accept. `getAction` answers both only by
+   * failing, so asking first turns an unsupported pair or a too-small amount
+   * into the typed error the core ranks against the other providers instead of
+   * a generic route failure. The published maximum is only a suggestion, which
+   * a max request quotes at.
    */
   const fetchRoute = async (
     request: EdgeSwapRequestPlugin,
@@ -801,16 +910,14 @@ export function makeMpTradeBasedPlugin(
     if (minAmount != null && lt(nativeAmount, minAmount)) {
       throw new SwapBelowLimitError(swapInfo, minAmount, 'from')
     }
-    // A `max` request reaches here as a `from` quote for the entire balance, so
-    // a wallet richer than the route's ceiling should quote AT that ceiling.
-    // Only an explicit amount above it is an error.
-    let swapAmount = nativeAmount
-    if (maxAmount != null && gt(swapAmount, maxAmount)) {
-      if (!isMaxRequest) {
-        throw new SwapAboveLimitError(swapInfo, maxAmount, 'from')
-      }
-      swapAmount = maxAmount
-    }
+    // `getAction` quotes amounts above the published maximum, which makes it
+    // the only authority on an explicit amount. A `max` request reaches here as
+    // a `from` quote for the entire balance, and a wallet richer than the
+    // published maximum quotes AT that maximum.
+    const swapAmount =
+      isMaxRequest && maxAmount != null && gt(nativeAmount, maxAmount)
+        ? maxAmount
+        : nativeAmount
 
     return {
       fromPluginId,
@@ -819,6 +926,7 @@ export function makeMpTradeBasedPlugin(
       toChainId,
       fromTokenAddress,
       toTokenAddress,
+      fromDecimals: decimals,
       swapAmount
     }
   }
@@ -836,39 +944,59 @@ export function makeMpTradeBasedPlugin(
       toChainId,
       fromTokenAddress,
       toTokenAddress,
+      fromDecimals,
       swapAmount
     } = await fetchRoute(request, isMaxRequest)
 
     const fromAddress = await getAddress(fromWallet)
     const toAddress = await getAddress(toWallet)
 
-    const params = makeQueryParams({
-      actionType: 'swap-action',
-      sender: fromAddress,
-      recipient: toAddress,
-      refundTo: fromAddress,
-      srcChainId: fromChainId,
-      srcToken: fromTokenAddress,
-      dstChainId: toChainId,
-      dstToken: toTokenAddress,
-      amount: swapAmount,
-      swapDirection: 'exact-amount-in',
-      slippage: String(slippageBps)
-    })
+    const requestAction = async (
+      flow: MpTradeFlow
+    ): Promise<MpTradeActionReply> => {
+      const params = makeQueryParams({
+        actionType: 'swap-action',
+        sender: fromAddress,
+        recipient: toAddress,
+        refundTo: fromAddress,
+        srcChainId: fromChainId,
+        srcToken: fromTokenAddress,
+        dstChainId: toChainId,
+        dstToken: toTokenAddress,
+        amount: swapAmount,
+        swapDirection: 'exact-amount-in',
+        slippage: String(slippageBps),
+        flow
+      })
+      const response = await fetchCors(
+        `${MPTRADE_API_URL}/getAction?${params}`,
+        { headers }
+      )
+      const responseJson = await response.json()
+      const swapError = asMaybe(asMpTradeError)(responseJson)
+      return { flow, response, responseJson, swapError }
+    }
 
-    const response = await fetchCors(`${MPTRADE_API_URL}/getAction?${params}`, {
-      headers
-    })
-    const responseJson = await response.json()
+    // The core ranks every fixed quote above every estimate, so ask for a
+    // guaranteed rate first. When both flows refuse, the standard reply is the
+    // one reported, because its limits are the wider ones.
+    let reply = await requestAction('fixed-rate')
+    if (
+      reply.swapError != null &&
+      FIXED_RATE_FALLBACK_CODES.has(reply.swapError.error.code)
+    ) {
+      reply = await requestAction('standard')
+    }
 
-    const swapError = asMaybe(asMpTradeError)(responseJson)
+    const { flow, response, responseJson, swapError } = reply
     if (swapError != null) {
       throwMpTradeError(
         swapInfo,
         swapError,
         request,
         'getAction',
-        response.status
+        response.status,
+        fromDecimals
       )
     }
     if (!response.ok) {
@@ -932,6 +1060,7 @@ export function makeMpTradeBasedPlugin(
 
     const spendInfo = makeMpTradeSpendInfo({
       action,
+      flow,
       swapInfo,
       fromPluginId,
       toPluginId,
@@ -943,8 +1072,10 @@ export function makeMpTradeBasedPlugin(
     })
 
     // A variable quote shows the expected payout, so the slippage floor is
-    // advertised beside it as the minimum. A fixed quote already IS the floor.
-    const minReceiveAmount = isMpTradeFixedRoute(
+    // advertised beside it as the minimum. A fixed quote already shows
+    // `amountOutMin`.
+    const minReceiveAmount = isMpTradeFixedQuote(
+      flow,
       fromPluginId,
       toPluginId,
       action.vmId

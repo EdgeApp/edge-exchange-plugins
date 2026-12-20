@@ -2,7 +2,11 @@
 
 ## Unreleased
 
+- added: (MoonPay Trade) Fixed-rate quotes, with a variable estimate where no fixed rate is available
 - fixed: (MoonPay Trade) Quote cross-chain and deposit-address routes as variable estimates with a minimum, instead of as fixed
+- fixed: (MoonPay Trade) Amounts above the published route maximum are quoted instead of rejected
+- fixed: (MoonPay Trade) Limit errors report the provider's minimum and maximum amounts
+- fixed: (MoonPay Trade) Token swaps that need an approval no longer run out of gas
 
 ## 2.64.0 (2026-11-19)
 

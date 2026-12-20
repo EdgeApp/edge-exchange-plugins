@@ -6,11 +6,13 @@ import {
   EdgeSwapPlugin,
   EdgeSwapRequest,
   EdgeTransaction,
+  SwapAboveLimitError,
   SwapBelowLimitError
 } from 'edge-core-js/types'
 import { describe, it } from 'mocha'
 
 import {
+  isMpTradeFixedQuote,
   isMpTradeFixedRoute,
   makeMpTradePlugin,
   makeMpTradeSpendInfo,
@@ -89,6 +91,7 @@ describe('mptrade makeMpTradeSpendInfo', function () {
 
     const spendInfo = makeMpTradeSpendInfo({
       action,
+      flow: 'standard',
       swapInfo: mpTradeSwapInfo,
       fromPluginId: 'ethereum',
       toPluginId: 'ethereum',
@@ -154,6 +157,7 @@ describe('mptrade makeMpTradeSpendInfo', function () {
 
     const spendInfo = makeMpTradeSpendInfo({
       action,
+      flow: 'standard',
       swapInfo: mpTradeSwapInfo,
       fromPluginId: 'ethereum',
       toPluginId: 'ethereum',
@@ -181,6 +185,60 @@ describe('mptrade makeMpTradeSpendInfo', function () {
   })
 })
 
+describe('mptrade makeMpTradeSpendInfo gas limit', function () {
+  const makeTokenSpend = (
+    dataBytes: number,
+    overrides: Partial<MpTradeAction> = {},
+    fromTokenId: string | null = USDC
+  ): EdgeSpendInfo =>
+    makeMpTradeSpendInfo({
+      action: makeAction({
+        tx: {
+          to: ROUTER,
+          data: '0x' + 'ab'.repeat(dataBytes),
+          value: '0',
+          chainId: 1
+        },
+        amountIn: makeAmount('12563771', `0x${USDC}`, false),
+        requiresTokenApproval: true,
+        ...overrides
+      }),
+      flow: 'fixed-rate',
+      swapInfo: mpTradeSwapInfo,
+      fromPluginId: 'ethereum',
+      toPluginId: 'ethereum',
+      fromTokenId,
+      toTokenId: null,
+      fromAddress: SENDER,
+      toAddress: SENDER,
+      toWalletId: 'wallet-eth'
+    })
+
+  it('scales with the calldata when an approval comes first', function () {
+    // The 12.563771 USDC route that ran out of gas at the engine's 300,000.
+    const spendInfo = makeTokenSpend(4005)
+    assert.strictEqual(spendInfo.networkFeeOption, 'custom')
+    assert.deepEqual(spendInfo.customNetworkFee, { gasLimit: '2403000' })
+  })
+
+  it('keeps a floor under short calldata', function () {
+    // zkSync needs 1.1 million gas for a 1,221 byte route.
+    const spendInfo = makeTokenSpend(1221)
+    assert.strictEqual(spendInfo.networkFeeOption, 'custom')
+    assert.deepEqual(spendInfo.customNetworkFee, { gasLimit: '1500000' })
+  })
+
+  it('leaves the estimate to the engine without an approval', function () {
+    const transfer = makeTokenSpend(68, { requiresTokenApproval: false })
+    assert.strictEqual(transfer.networkFeeOption, 'high')
+    assert.notProperty(transfer, 'customNetworkFee')
+
+    const native = makeTokenSpend(4005, {}, null)
+    assert.strictEqual(native.networkFeeOption, 'high')
+    assert.notProperty(native, 'customNetworkFee')
+  })
+})
+
 describe('mptrade makeMpTradeSpendInfo route models', function () {
   it('sends no memo when an EVM route carries no calldata', function () {
     // Every EVM -> alt-vm route observed is a plain value send to the bridge
@@ -194,6 +252,7 @@ describe('mptrade makeMpTradeSpendInfo route models', function () {
           chainId: 8453
         }
       }),
+      flow: 'standard',
       swapInfo: mpTradeSwapInfo,
       fromPluginId: 'base',
       toPluginId: 'monero',
@@ -221,6 +280,7 @@ describe('mptrade makeMpTradeSpendInfo route models', function () {
         },
         amountIn: makeAmount('100000000', '0x0', true)
       }),
+      flow: 'standard',
       swapInfo: mpTradeSwapInfo,
       fromPluginId: 'solana',
       toPluginId: 'base',
@@ -254,6 +314,7 @@ describe('mptrade makeMpTradeSpendInfo route models', function () {
         },
         amountIn: makeAmount('3000000', mint, false)
       }),
+      flow: 'standard',
       swapInfo: mpTradeSwapInfo,
       fromPluginId: 'solana',
       toPluginId: 'base',
@@ -281,6 +342,7 @@ describe('mptrade makeMpTradeSpendInfo route models', function () {
         },
         amountIn: makeAmount('100000000', '0x0', true)
       }),
+      flow: 'standard',
       swapInfo: mpTradeSwapInfo,
       fromPluginId: 'litecoin',
       toPluginId: 'base',
@@ -313,6 +375,7 @@ describe('mptrade makeMpTradeSpendInfo route models', function () {
         },
         amountIn: makeAmount('100000000', '0x0', true)
       }),
+      flow: 'standard',
       swapInfo: mpTradeSwapInfo,
       fromPluginId: 'ripple',
       toPluginId: 'base',
@@ -339,6 +402,7 @@ describe('mptrade makeMpTradeSpendInfo route models', function () {
         },
         amountIn: makeAmount('100000000', '0x0', true)
       }),
+      flow: 'standard',
       swapInfo: mpTradeSwapInfo,
       fromPluginId: 'ripple',
       toPluginId: 'base',
@@ -462,6 +526,21 @@ interface FakeResponse {
   status?: number
 }
 
+/** What `getAction` answers: one reply for both flows, or one for each. */
+type FakeActionReply =
+  | FakeResponse
+  | { fixed: FakeResponse; standard: FakeResponse }
+
+/** Pick the reply for the flow a `getAction` request names. */
+const pickActionReply = (reply: FakeActionReply, uri: string): FakeResponse => {
+  const flow = new URL(uri).searchParams.get('flow')
+  if (flow !== 'fixed-rate' && flow !== 'standard') {
+    throw new Error(`unexpected getAction flow: ${String(flow)}`)
+  }
+  if (!('fixed' in reply)) return reply
+  return flow === 'fixed-rate' ? reply.fixed : reply.standard
+}
+
 /**
  * A `getPaths` body offering an unlimited exact-amount-in route to the
  * destination chain. Every quote now calls `getPaths` before `getAction`, so
@@ -519,7 +598,7 @@ const makeFakeResponse = (response: FakeResponse): unknown => {
 }
 
 const makeFakeIo = (
-  actionResponse: FakeResponse,
+  actionReply: FakeActionReply,
   pathsResponse: FakeResponse,
   registerLog?: RegisterLog,
   uriLog?: string[]
@@ -536,13 +615,15 @@ const makeFakeIo = (
       )
     }
     return makeFakeResponse(
-      uri.includes('/getPaths') ? pathsResponse : actionResponse
+      uri.includes('/getPaths')
+        ? pathsResponse
+        : pickActionReply(actionReply, uri)
     )
   }
 })
 
 const makePluginOpts = (
-  response: FakeResponse,
+  response: FakeActionReply,
   pathsResponse: FakeResponse,
   registerLog?: RegisterLog,
   uriLog?: string[],
@@ -560,7 +641,7 @@ const makePluginOpts = (
 
 /** The centralized registration, which quotes every route but Solana-to-Solana. */
 const makePlugin = (
-  response: FakeResponse,
+  response: FakeActionReply,
   pathsResponse: FakeResponse = openPaths(),
   registerLog?: RegisterLog,
   uriLog?: string[],
@@ -572,7 +653,7 @@ const makePlugin = (
 
 /** The DEX registration, which quotes only Solana-to-Solana. */
 const makeSolanaPlugin = (
-  response: FakeResponse,
+  response: FakeActionReply,
   pathsResponse: FakeResponse = openPaths(),
   registerLog?: RegisterLog,
   uriLog?: string[]
@@ -581,9 +662,17 @@ const makeSolanaPlugin = (
     makePluginOpts(response, pathsResponse, registerLog, uriLog)
   )
 
-/** A getAction error body: `{ success: false, error: { code, message } }`. */
-const errorBody = (code: string, message = '', status = 400): FakeResponse => ({
-  body: { success: false, error: { code, message } },
+/**
+ * A getAction error body: `{ success: false, error: { code, message, details } }`.
+ * `details` is left out unless given, as on a rejection that names no limit.
+ */
+const errorBody = (
+  code: string,
+  message = '',
+  status = 400,
+  details?: unknown
+): FakeResponse => ({
+  body: { success: false, error: { code, message, details } },
   ok: false,
   status
 })
@@ -627,6 +716,15 @@ const expectErrorName = async (
   )
 }
 
+const fetchQuoteError = async (
+  plugin: EdgeSwapPlugin,
+  request: EdgeSwapRequest
+): Promise<unknown> =>
+  await plugin.fetchSwapQuote(request, undefined, { infoPayload: {} }).then(
+    () => assert.fail('expected the quote to fail'),
+    (error: unknown) => error
+  )
+
 // An otherwise-valid getAction success body, reused by the success-guard tests.
 const okAction = (overrides: Partial<MpTradeAction> = {}): FakeResponse => ({
   body: {
@@ -650,6 +748,42 @@ const okAction = (overrides: Partial<MpTradeAction> = {}): FakeResponse => ({
     ...overrides
   }
 })
+
+/** 0.01 ETH into Monero, a cross-chain route settled off the user's transaction. */
+const xmrRequest = (): EdgeSwapRequest =>
+  usdcRequest({
+    toWallet: makeFakeWallet({
+      pluginId: 'monero',
+      currencyCode: 'XMR',
+      address: '48xmrexample'
+    }),
+    toTokenId: null
+  })
+
+const xmrPaths = (): FakeResponse =>
+  openPaths({ paths: [{ chainId: 999000343, supportsExactAmountIn: true }] })
+
+const xmrAction = (
+  amountOut: string,
+  amountOutMin: string,
+  overrides: Partial<MpTradeAction> = {}
+): FakeResponse =>
+  okAction({
+    tx: { to: ROUTER, data: '0x', value: '10000000000000000', chainId: 1 },
+    amountOut: makeAmount(amountOut, '0x0', true),
+    amountOutMin: makeAmount(amountOutMin, '0x0', true),
+    requiresRegisterTransaction: true,
+    ...overrides
+  })
+
+/** The `getAction` requests the plugin sent, in order. */
+const sentActions = (uriLog: string[]): URLSearchParams[] =>
+  uriLog
+    .filter(uri => uri.includes('/getAction'))
+    .map(uri => new URL(uri).searchParams)
+
+const sentFlows = (uriLog: string[]): Array<string | null> =>
+  sentActions(uriLog).map(params => params.get('flow'))
 
 describe('mptrade fetchSwapQuote guards (no network)', function () {
   it('rejects a non-"from" quote direction with SwapCurrencyError', async function () {
@@ -751,27 +885,31 @@ describe('mptrade fetchSwapQuote getPaths pre-check', function () {
     )
   })
 
-  it('throws SwapAboveLimitError before getAction when over the route maximum', async function () {
-    // 0.01 ETH against a 0.001 ETH ceiling.
-    await expectErrorName(
-      makePlugin(
-        okAction(),
-        openPaths({
-          paths: [
-            {
-              chainId: 1,
-              supportsExactAmountIn: true,
-              amountLimits: {
-                minAmount: null,
-                maxAmount: '0.001'
-              }
+  it('sends an explicit amount above the published maximum to getAction', async function () {
+    // 0.01 ETH against a 0.001 ETH published maximum. MoonPay Trade quotes
+    // amounts well above it, which leaves the answer to getAction.
+    const uriLog: string[] = []
+    const quote = await makePlugin(
+      okAction(),
+      openPaths({
+        paths: [
+          {
+            chainId: 1,
+            supportsExactAmountIn: true,
+            amountLimits: {
+              minAmount: null,
+              maxAmount: '0.001'
             }
-          ]
-        })
-      ),
-      usdcRequest(),
-      'SwapAboveLimitError'
-    )
+          }
+        ]
+      }),
+      undefined,
+      uriLog
+    ).fetchSwapQuote(usdcRequest(), undefined, { infoPayload: {} })
+
+    assert.equal(quote.fromNativeAmount, '10000000000000000')
+    const actionUri = uriLog.find(uri => uri.includes('/getAction')) ?? ''
+    assert.include(actionUri, 'amount=10000000000000000&')
   })
 
   it('reports the below-limit minimum in base units, not the decimal string', async function () {
@@ -864,7 +1002,7 @@ describe('mptrade fetchSwapQuote getPaths pre-check', function () {
   it('clamps a max request to the route ceiling instead of failing', async function () {
     // A `max` quote arrives as a `from` quote for the whole balance. A wallet
     // richer than the route's ceiling must quote AT the ceiling; only an
-    // explicit over-limit amount is an error.
+    // explicit amount is sent as asked.
     const wallet = ethWallet(new Map([[USDC, '10000000']]))
     const quote = await makePlugin(
       // The response echoes the CLAMPED source amount, as the live API does.
@@ -934,6 +1072,109 @@ describe('mptrade fetchSwapQuote getAction error classification', function () {
     )
   })
 
+  it('reports the limits getAction names in base units', async function () {
+    // Live replies carry the limit as a number in whole source tokens.
+    const below = await fetchQuoteError(
+      makePlugin(
+        errorBody('AMOUNT_TOO_LOW', '', 400, { minAmount: 0.00552884 })
+      ),
+      usdcRequest()
+    )
+    assert.equal((below as Error).name, 'SwapBelowLimitError')
+    assert.equal((below as SwapBelowLimitError).nativeMin, '5528840000000000')
+
+    const above = await fetchQuoteError(
+      makePlugin(errorBody('AMOUNT_TOO_HIGH', '', 400, { maxAmount: 28.56 })),
+      usdcRequest()
+    )
+    assert.equal((above as Error).name, 'SwapAboveLimitError')
+    assert.equal(
+      (above as SwapAboveLimitError).nativeMax,
+      '28560000000000000000'
+    )
+  })
+
+  it('reports a limit small enough to print as an exponent', async function () {
+    // `String(1e-7)` is '1e-7', which still has to scale to base units.
+    const error = await fetchQuoteError(
+      makePlugin(errorBody('AMOUNT_TOO_LOW', '', 400, { minAmount: 1e-7 })),
+      usdcRequest()
+    )
+    assert.equal((error as SwapBelowLimitError).nativeMin, '100000000000')
+  })
+
+  it('rounds a reported limit into the range the route allows', async function () {
+    // A 6-decimal source cannot express these limits exactly: the minimum
+    // rounds up and the maximum rounds down.
+    const request = usdcRequest({
+      fromWallet: ethWallet(new Map([[USDC, '10000000']])),
+      fromTokenId: USDC,
+      toTokenId: USDT,
+      nativeAmount: '3000000'
+    })
+    const paths = openPaths({ srcToken: { decimals: 6 } })
+    const below = await fetchQuoteError(
+      makePlugin(
+        errorBody('AMOUNT_TOO_LOW', '', 400, { minAmount: 5.5000001 }),
+        paths
+      ),
+      request
+    )
+    assert.equal((below as SwapBelowLimitError).nativeMin, '5500001')
+    const above = await fetchQuoteError(
+      makePlugin(
+        errorBody('AMOUNT_TOO_HIGH', '', 400, { maxAmount: 2.9999999 }),
+        paths
+      ),
+      request
+    )
+    assert.equal((above as SwapAboveLimitError).nativeMax, '2999999')
+  })
+
+  it('reports the limit of an unpublished code classified by its message', async function () {
+    const below = await fetchQuoteError(
+      makePlugin(
+        errorBody('NO_QUOTE', 'Amount too low', 400, { minAmount: 0.02 })
+      ),
+      usdcRequest()
+    )
+    assert.equal((below as SwapBelowLimitError).nativeMin, '20000000000000000')
+    const above = await fetchQuoteError(
+      makePlugin(
+        errorBody('NO_QUOTE', 'Amount too high', 400, { maxAmount: 0.005 })
+      ),
+      usdcRequest()
+    )
+    assert.equal((above as SwapAboveLimitError).nativeMax, '5000000000000000')
+  })
+
+  it('still classifies a limit error whose details are unusable', async function () {
+    // The code alone settles the error type, so odd details only cost the
+    // amount. A limit of zero bounds nothing.
+    const unusable = [
+      undefined,
+      null,
+      'n/a',
+      {},
+      { minAmount: 'abc', maxAmount: '1,000' },
+      { minAmount: 0, maxAmount: 0 }
+    ]
+    for (const details of unusable) {
+      const below = await fetchQuoteError(
+        makePlugin(errorBody('AMOUNT_TOO_LOW', '', 400, details)),
+        usdcRequest()
+      )
+      assert.equal((below as Error).name, 'SwapBelowLimitError')
+      assert.equal((below as SwapBelowLimitError).nativeMin, '')
+      const above = await fetchQuoteError(
+        makePlugin(errorBody('AMOUNT_TOO_HIGH', '', 400, details)),
+        usdcRequest()
+      )
+      assert.equal((above as Error).name, 'SwapAboveLimitError')
+      assert.equal((above as SwapAboveLimitError).nativeMax, '')
+    }
+  })
+
   it('maps an unsupported-route error code to SwapCurrencyError', async function () {
     await expectErrorName(
       makePlugin(errorBody('NO_AVAILABLE_ROUTE', 'No route for this pair')),
@@ -948,6 +1189,42 @@ describe('mptrade fetchSwapQuote getAction error classification', function () {
       usdcRequest(),
       'SwapCurrencyError'
     )
+  })
+
+  it('maps a token the provider will not trade to SwapCurrencyError', async function () {
+    // "too small" in the first message would otherwise read as a minimum.
+    const bodies = [
+      errorBody(
+        'TOKEN_LOW_LIQUIDITY_OR_MARKET_CAP',
+        `Token 0x${LONGTAIL} on chain 1 has low liquidity or its market cap is too small to be supported.`
+      ),
+      errorBody('TOKEN_NOT_SUPPORTED', 'Token not supported.')
+    ]
+    for (const body of bodies) {
+      await expectErrorName(
+        makePlugin(body),
+        usdcRequest(),
+        'SwapCurrencyError'
+      )
+    }
+  })
+
+  it('leaves a fee rejection a plain Error, not a limit error', async function () {
+    // "too high" and "too large" describe the fee. Read as a limit, they would
+    // tell the user to lower an amount that is already too small.
+    const bodies = [
+      errorBody(
+        'EXCESSIVE_RELAYER_FEE',
+        'The relayer fee (50.0% of the input amount) is too high to execute this swap.'
+      ),
+      errorBody(
+        'EXCESSIVE_FEE',
+        'The inputted flat fee is too large (over 50% of tx input).'
+      )
+    ]
+    for (const body of bodies) {
+      await expectErrorName(makePlugin(body), usdcRequest(), 'Error')
+    }
   })
 
   it('ranks a limit failure as a limit error even when it names the route', async function () {
@@ -1200,7 +1477,7 @@ describe('mptrade fetchSwapQuote success', function () {
     assert.equal(quote.isEstimate, false)
   })
 
-  it('builds a quote for an alt-vm source', async function () {
+  it('builds a floating quote for an alt-vm source', async function () {
     // A litecoin source pays a deposit address; there is no router to approve
     // and no calldata to attach.
     const litecoin = makeFakeWallet({
@@ -1210,18 +1487,21 @@ describe('mptrade fetchSwapQuote success', function () {
       balanceMap: new Map([[null, '1000000000']])
     })
     const quote = await makePlugin(
-      okAction({
-        vmId: 'alt-vm',
-        tx: {
-          to: LTC_DEPOSIT,
-          toExtra: null,
-          value: '100000000',
-          chainId: 999000323
-        },
-        amountIn: makeAmount('100000000', '0x0', true),
-        amountOut: makeAmount('44742031', `0x${USDC}`, false),
-        amountOutMin: makeAmount('44294610', `0x${USDC}`, false)
-      }),
+      {
+        fixed: errorBody('NO_AVAILABLE_ROUTE'),
+        standard: okAction({
+          vmId: 'alt-vm',
+          tx: {
+            to: LTC_DEPOSIT,
+            toExtra: null,
+            value: '100000000',
+            chainId: 999000323
+          },
+          amountIn: makeAmount('100000000', '0x0', true),
+          amountOut: makeAmount('44742031', `0x${USDC}`, false),
+          amountOutMin: makeAmount('44294610', `0x${USDC}`, false)
+        })
+      },
       openPaths({ srcToken: { decimals: 8 } })
     ).fetchSwapQuote(
       usdcRequest({
@@ -1242,32 +1522,17 @@ describe('mptrade fetchSwapQuote success', function () {
     assert.equal(quote.minReceiveAmount, '44294610')
   })
 
-  it('quotes a cross-chain EVM source into Monero as an estimate', async function () {
+  it('quotes a floating cross-chain EVM source into Monero as an estimate', async function () {
     // The reported case: an ETH-to-XMR order whose payout landed below
     // `amountOutMin`. The EVM leg is the user's transaction, but delivery
-    // happens off it, so the quote must not read as fixed.
+    // happens off it, so a standard quote must not read as fixed.
     const quote = await makePlugin(
-      okAction({
-        tx: { to: ROUTER, data: '0x', value: '10000000000000000', chainId: 1 },
-        amountOut: makeAmount('35181434000', '0x0', true),
-        amountOutMin: makeAmount('34829619660', '0x0', true),
-        requiresRegisterTransaction: true
-      }),
-      openPaths({
-        paths: [{ chainId: 999000343, supportsExactAmountIn: true }]
-      })
-    ).fetchSwapQuote(
-      usdcRequest({
-        toWallet: makeFakeWallet({
-          pluginId: 'monero',
-          currencyCode: 'XMR',
-          address: '48xmrexample'
-        }),
-        toTokenId: null
-      }),
-      undefined,
-      { infoPayload: {} }
-    )
+      {
+        fixed: errorBody('AMOUNT_TOO_HIGH'),
+        standard: xmrAction('35181434000', '34829619660')
+      },
+      xmrPaths()
+    ).fetchSwapQuote(xmrRequest(), undefined, { infoPayload: {} })
 
     assert.equal(quote.isEstimate, true)
     assert.equal(quote.toNativeAmount, '35181434000')
@@ -1503,6 +1768,249 @@ describe('mptrade isMpTradeFixedRoute', function () {
   })
 })
 
+describe('mptrade isMpTradeFixedQuote', function () {
+  it('is fixed on the fixed-rate flow, whatever the route', function () {
+    assert.isTrue(
+      isMpTradeFixedQuote('fixed-rate', 'ethereum', 'monero', 'evm')
+    )
+    assert.isTrue(
+      isMpTradeFixedQuote('fixed-rate', 'bitcoin', 'ethereum', 'alt-vm')
+    )
+  })
+
+  it('leaves the standard flow to the route', function () {
+    assert.isTrue(
+      isMpTradeFixedQuote('standard', 'ethereum', 'ethereum', 'evm')
+    )
+    assert.isFalse(isMpTradeFixedQuote('standard', 'ethereum', 'monero', 'evm'))
+  })
+})
+
+describe('mptrade fetchSwapQuote fixed-rate flow', function () {
+  // Each flow answers with its own amounts, which shows whose reply was quoted.
+  const fixedAction = (overrides?: Partial<MpTradeAction>): FakeResponse =>
+    xmrAction('35000000000', '34900000000', overrides)
+  const standardAction = (): FakeResponse =>
+    xmrAction('35181434000', '34829619660')
+
+  it('quotes the guaranteed amount as fixed, in one request', async function () {
+    const uriLog: string[] = []
+    const quote = await makePlugin(
+      { fixed: fixedAction(), standard: standardAction() },
+      xmrPaths(),
+      undefined,
+      uriLog
+    ).fetchSwapQuote(xmrRequest(), undefined, { infoPayload: {} })
+
+    assert.deepEqual(sentFlows(uriLog), ['fixed-rate'])
+    assert.equal(quote.isEstimate, false)
+    // A fixed-rate reply can expect more than it guarantees.
+    assert.equal(quote.toNativeAmount, '34900000000')
+    assert.equal(quote.minReceiveAmount, undefined)
+  })
+
+  const retryCodes = [
+    'AMOUNT_TOO_HIGH',
+    'AMOUNT_TOO_LOW',
+    'EXCESSIVE_FEE',
+    'EXCESSIVE_RELAYER_FEE',
+    'INSUFFICIENT_LIQUIDITY',
+    'NO_AVAILABLE_ROUTE',
+    'TOKEN_LOW_LIQUIDITY_OR_MARKET_CAP',
+    'TOKEN_NOT_SUPPORTED',
+    'UNSUPPORTED_NETWORK',
+    'UNSUPPORTED_NETWORK_PAIR',
+    'UNSUPPORTED_NETWORK_TOKEN_PAIR',
+    'UNSUPPORTED_SWAP_DIRECTION'
+  ]
+  for (const code of retryCodes) {
+    it(`falls back to an estimate on ${code}`, async function () {
+      const uriLog: string[] = []
+      const quote = await makePlugin(
+        { fixed: errorBody(code), standard: standardAction() },
+        xmrPaths(),
+        undefined,
+        uriLog
+      ).fetchSwapQuote(xmrRequest(), undefined, { infoPayload: {} })
+
+      assert.equal(quote.isEstimate, true)
+      assert.equal(quote.toNativeAmount, '35181434000')
+      assert.equal(quote.minReceiveAmount, '34829619660')
+
+      // The retry changes the flow and nothing else.
+      assert.deepEqual(sentFlows(uriLog), ['fixed-rate', 'standard'])
+      const [fixed, standard] = sentActions(uriLog).map(params => {
+        params.delete('flow')
+        return params.toString()
+      })
+      assert.equal(fixed, standard)
+    })
+  }
+
+  const finalReplies: Array<[string, FakeResponse]> = [
+    ...[
+      'AMOUNT_INVALID',
+      'CROSS_VM_RECEIVER_REQUIRED',
+      'GEO_BLOCKED',
+      'INVALID_ADDRESS_FORMAT',
+      'INVALID_AMOUNT_ZERO',
+      'INVALID_API_KEY',
+      'INVALID_DESTINATION_TOKEN',
+      'INVALID_PARAMETER',
+      'INVALID_SOURCE_TOKEN',
+      'METHOD_NOT_ALLOWED',
+      'MISSING_API_KEY',
+      'MISSING_REQUIRED_FIELD',
+      'WALLET_SCREENED'
+    ].map((code): [string, FakeResponse] => [code, errorBody(code)]),
+    ['INTERNAL_SERVER_ERROR', errorBody('INTERNAL_SERVER_ERROR', 'boom', 500)],
+    [
+      'an unpublished code with an amount message',
+      errorBody('NO_QUOTE', 'Amount too high for this route')
+    ],
+    ['a non-JSON body', { body: '<html>502</html>', ok: false, status: 502 }],
+    [
+      'a zero output',
+      fixedAction({ amountOutMin: makeAmount('0', '0x0', true) })
+    ],
+    ['an unsupported vmId', fixedAction({ vmId: 'hypercore' })],
+    [
+      'an unsupported execution type',
+      fixedAction({ executionsType: 'GASLESS' })
+    ]
+  ]
+  for (const [name, fixed] of finalReplies) {
+    it(`does not retry ${name}`, async function () {
+      const uriLog: string[] = []
+      await fetchQuoteError(
+        makePlugin(
+          { fixed, standard: standardAction() },
+          xmrPaths(),
+          undefined,
+          uriLog
+        ),
+        xmrRequest()
+      )
+      assert.deepEqual(sentFlows(uriLog), ['fixed-rate'])
+    })
+  }
+
+  it('reports the standard error when both flows refuse', async function () {
+    await expectErrorName(
+      makePlugin(
+        {
+          fixed: errorBody('AMOUNT_TOO_HIGH'),
+          standard: errorBody('NO_AVAILABLE_ROUTE')
+        },
+        xmrPaths()
+      ),
+      xmrRequest(),
+      'SwapCurrencyError'
+    )
+  })
+
+  it('reports the standard minimum when both flows call the amount too low', async function () {
+    const error = await fetchQuoteError(
+      makePlugin(
+        {
+          fixed: errorBody('AMOUNT_TOO_LOW', '', 400, { minAmount: 0.055 }),
+          standard: errorBody('AMOUNT_TOO_LOW', '', 400, { minAmount: 0.049 })
+        },
+        xmrPaths()
+      ),
+      xmrRequest()
+    )
+    assert.equal((error as Error).name, 'SwapBelowLimitError')
+    assert.equal((error as SwapBelowLimitError).nativeMin, '49000000000000000')
+  })
+
+  it('keeps a same-chain EVM route fixed after a fallback', async function () {
+    const uriLog: string[] = []
+    const quote = await makePlugin(
+      { fixed: errorBody('NO_AVAILABLE_ROUTE'), standard: okAction() },
+      openPaths(),
+      undefined,
+      uriLog
+    ).fetchSwapQuote(usdcRequest(), undefined, { infoPayload: {} })
+
+    assert.deepEqual(sentFlows(uriLog), ['fixed-rate', 'standard'])
+    assert.equal(quote.isEstimate, false)
+    assert.equal(quote.toNativeAmount, '18964852')
+    assert.equal(quote.minReceiveAmount, undefined)
+  })
+
+  it('falls back at the clamped amount on a token max request', async function () {
+    const uriLog: string[] = []
+    const quote = await makePlugin(
+      {
+        fixed: errorBody('AMOUNT_TOO_HIGH'),
+        standard: okAction({
+          tx: { to: ROUTER, data: '0x9be111d1', value: '0', chainId: 1 },
+          amountIn: makeAmount('5000000', `0x${USDC}`, false)
+        })
+      },
+      openPaths({ srcToken: { decimals: 6, maxAmount: '5' } }),
+      undefined,
+      uriLog
+    ).fetchSwapQuote(
+      usdcRequest({
+        fromWallet: ethWallet(new Map([[USDC, '10000000']])),
+        fromTokenId: USDC,
+        toTokenId: USDT,
+        quoteFor: 'max'
+      }),
+      undefined,
+      { infoPayload: {} }
+    )
+
+    assert.deepEqual(sentFlows(uriLog), ['fixed-rate', 'standard'])
+    assert.deepEqual(
+      sentActions(uriLog).map(params => params.get('amount')),
+      ['5000000', '5000000']
+    )
+    assert.equal(quote.fromNativeAmount, '5000000')
+  })
+
+  it('falls back in both the probe and the quote of a native EVM max', async function () {
+    const uriLog: string[] = []
+    await makePlugin(
+      { fixed: errorBody('AMOUNT_TOO_HIGH'), standard: okAction() },
+      openPaths(),
+      undefined,
+      uriLog
+    ).fetchSwapQuote(usdcRequest({ quoteFor: 'max' }), undefined, {
+      infoPayload: {}
+    })
+    assert.deepEqual(sentFlows(uriLog), [
+      'fixed-rate',
+      'standard',
+      'fixed-rate',
+      'standard'
+    ])
+  })
+
+  it('uses the same flows for the DEX registration', async function () {
+    const fixedLog: string[] = []
+    await makeSolanaPlugin(
+      solanaAction(),
+      solanaPaths(),
+      undefined,
+      fixedLog
+    ).fetchSwapQuote(solanaSameChainRequest(), undefined, { infoPayload: {} })
+    assert.deepEqual(sentFlows(fixedLog), ['fixed-rate'])
+
+    const fallbackLog: string[] = []
+    const quote = await makeSolanaPlugin(
+      { fixed: errorBody('NO_AVAILABLE_ROUTE'), standard: solanaAction() },
+      solanaPaths(),
+      undefined,
+      fallbackLog
+    ).fetchSwapQuote(solanaSameChainRequest(), undefined, { infoPayload: {} })
+    assert.deepEqual(sentFlows(fallbackLog), ['fixed-rate', 'standard'])
+    assert.equal(quote.isEstimate, false)
+  })
+})
+
 describe('mptrade venue split', function () {
   it('publishes a centralized and a DEX swapInfo under distinct ids', function () {
     assert.equal(makePlugin(okAction()).swapInfo.isDex, false)
@@ -1577,6 +2085,7 @@ describe('mptrade venue split', function () {
         },
         amountIn: makeAmount('5000000', '0x0', true)
       }),
+      flow: 'standard',
       swapInfo: mpTradeDefiSwapInfo,
       fromPluginId: 'solana',
       toPluginId: 'solana',
