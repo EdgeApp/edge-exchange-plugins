@@ -69,8 +69,8 @@ Raise it as a framework follow-up, not a per-plugin bug.
 
 ### The Max Probe Needs `skipChecks` (`max-probe-skip-checks`)
 
-The probe's spend targets the user's own address, which EVM engines reject with
-`SpendToSelfError` because the public key is the address. That error escapes
+On most chains the probe's spend targets the user's own address (see
+`getProbeAddress`), which EVM engines reject with `SpendToSelfError` because the public key is the address. That error escapes
 `getMaxSwappable` and fails every max swap from an EVM wallet.
 
 ```ts

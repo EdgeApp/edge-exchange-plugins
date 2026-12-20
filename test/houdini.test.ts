@@ -151,7 +151,10 @@ interface SpendCapture {
   memos?: EdgeMemo[]
   savedAction?: unknown
   /** The spendInfo `getMaxSwappable` priced, so the probe can be asserted. */
-  maxSpendInfo?: { skipChecks?: boolean }
+  maxSpendInfo?: {
+    skipChecks?: boolean
+    spendTargets: Array<{ publicAddress: string }>
+  }
 }
 
 const makeFakeWallet = (
@@ -1507,6 +1510,38 @@ describe('houdini offline behaviors', function () {
     await quoteSonicToStellar(run, { quoteFor: 'max' })
 
     expect(capture.maxSpendInfo?.skipChecks).equals(true)
+    expect(capture.maxSpendInfo?.spendTargets[0].publicAddress).equals(
+      '0x1111111111111111111111111111111111111111'
+    )
+  })
+
+  it('prices a max ETH swap against an address with no account', async function () {
+    // Creating the recipient's account costs extra gas on Ethereum, and a
+    // deposit address may be new, so the probe cannot price the user's own
+    // address there.
+    const ownAddress = '0x1111111111111111111111111111111111111111'
+    const ethWallet = makeFakeWallet(
+      {
+        pluginId: 'ethereum',
+        currencyCode: 'ETH',
+        decimals: 18,
+        address: ownAddress,
+        balance: SONIC_NATIVE_AMOUNT,
+        evmChainId: 1
+      },
+      capture
+    )
+    const run = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [privateQuote]
+    })
+    await quoteSonicToStellar(run, { fromWallet: ethWallet, quoteFor: 'max' })
+
+    const probeAddress = capture.maxSpendInfo?.spendTargets[0].publicAddress
+    expect(probeAddress).matches(/^0x[0-9a-f]{40}$/)
+    expect(probeAddress).not.equals(ownAddress)
+    expect(capture.depositAddress).equals('DEPOSIT_ADDRESS')
+    expect(run.orderBodies[0]).contains(ownAddress)
   })
 
   it('clamps an above-limit balance on the max probe instead of throwing', async function () {

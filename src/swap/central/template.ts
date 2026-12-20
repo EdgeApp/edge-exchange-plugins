@@ -34,6 +34,7 @@ import {
   ensureInFuture,
   getContractAddresses,
   getMaxSwappable,
+  getProbeAddress,
   makeSwapPluginQuote,
   mapToRecord,
   nativeToDenomination,
@@ -454,15 +455,15 @@ export function makeTemplatePlugin(
       spendTargets: [
         {
           nativeAmount: fromNativeAmount,
-          // The user's own from-chain address stands in for the payin address
-          // that does not exist yet. It is on the correct chain, so fee
-          // estimation sees the same shape the real spend will have.
-          publicAddress: fromAddress
+          // Stands in for the payin address that does not exist yet. This is
+          // the user's own from-chain address, except where paying a new
+          // account costs extra gas.
+          publicAddress: getProbeAddress(request, fromAddress)
         }
       ],
       networkFeeOption: 'high',
-      // This spend is NEVER broadcast. Its target is the user's own address,
-      // which engines that compare the target against their own public key
+      // This spend is NEVER broadcast. Its target is usually the user's own
+      // address, which engines that compare the target against their own public key
       // reject with `SpendToSelfError` — every EVM chain, where the public key
       // IS the address. Without this flag that error escapes `getMaxSwappable`
       // and fails every max swap from an EVM wallet. The real order keeps all

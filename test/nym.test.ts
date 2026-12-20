@@ -24,7 +24,9 @@ const NYM_TOKEN_ID = '525a8f6f3ba4752868cde25164382bfbae3990e1'
 const ETH_BALANCE = '1000000000000000000'
 // What the Ethereum engine's native branch holds back for the network fee.
 const ETH_FEE = '196600000000000'
-const ETH_MAX_SPENDABLE = '999803400000000000'
+/** What the same transfer costs when it creates the recipient's account. */
+const NEW_ACCOUNT_ETH_FEE = '1966000000000000'
+const ETH_MAX_SPENDABLE = '998034000000000000'
 
 /**
  * Mirrors the `SpendToSelfError` guard in edge-currency-accountbased's
@@ -103,7 +105,10 @@ const makeFakeWallet = (opts: FakeWalletOpts): EdgeCurrencyWallet => {
       // Matches the Ethereum engine: the token branch spends the whole token
       // balance (the fee comes out of the parent currency), while the native
       // branch holds back the network fee.
-      return spendInfo.tokenId == null ? sub(balance, ETH_FEE) : balance
+      if (spendInfo.tokenId != null) return balance
+      // Only the wallet's own address has an account on this fake chain:
+      const isNewAccount = spendInfo.spendTargets[0].publicAddress !== address
+      return sub(balance, isNewAccount ? NEW_ACCOUNT_ETH_FEE : ETH_FEE)
     },
     async makeSpend(spendInfo: EdgeSpendInfo): Promise<EdgeTransaction> {
       checkSpend(spendInfo)
@@ -248,12 +253,17 @@ describe('nym', function () {
       infoPayload: {}
     })
 
-    // The max quote is the whole balance less the held-back network fee.
+    // The max quote is the whole balance less the fee for paying a new deposit
+    // address, so the probe must not price its own, existing address.
     assert.equal(quote.fromNativeAmount, ETH_MAX_SPENDABLE)
     const [probeSpend, orderSpend] = spendLog
     assert.equal(probeSpend.tokenId, null)
     assert.equal(probeSpend.skipChecks, true)
-    assert.equal(probeSpend.spendTargets[0].publicAddress, ETH_ADDRESS)
+    assert.match(
+      probeSpend.spendTargets[0].publicAddress ?? '',
+      /^0x[0-9a-f]{40}$/
+    )
+    assert.notEqual(probeSpend.spendTargets[0].publicAddress, ETH_ADDRESS)
     assert.notEqual(orderSpend.skipChecks, true)
     assert.notEqual(orderSpend.spendTargets[0].publicAddress, ETH_ADDRESS)
   })

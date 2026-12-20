@@ -130,7 +130,10 @@ const fetchProbeOrder = async (request: EdgeSwapRequestPlugin): Promise<SwapOrde
   const { quote, fromAddress } = await fetchQuote(request, false /* enforceMax */)
   const spendInfo: EdgeSpendInfo = {
     tokenId: request.fromTokenId,
-    spendTargets: [{ nativeAmount: quote.sourceAmount, publicAddress: fromAddress }],
+    spendTargets: [{
+      nativeAmount: quote.sourceAmount,
+      publicAddress: getProbeAddress(request, fromAddress)
+    }],
     networkFeeOption: 'high',
     skipChecks: true,
     assetAction: { assetActionType: 'swap' }
@@ -147,8 +150,12 @@ Each of these has broken a shipped plugin:
 - **The probe must not create an order.** Otherwise every max swap creates and
   abandons a live order, which also burns the budget of any provider that
   rate-limits order creation.
-- **`skipChecks: true` on the probe's `spendInfo`.** The probe targets the
-  user's own address, which EVM engines reject with `SpendToSelfError` because
+- **The probe must pay `getProbeAddress()`, not `fromAddress` directly.** An ETH
+  transfer that creates its recipient's account costs about 210,000 gas instead
+  of 21,000 (EIP-2780). The wallet's own address always exists, so a max swap
+  sized against it cannot pay for a new deposit address.
+- **`skipChecks: true` on the probe's `spendInfo`.** On most chains the probe
+  targets the user's own address, which EVM engines reject with `SpendToSelfError` because
   the public key *is* the address. That error escapes `getMaxSwappable` and
   fails every max swap from an EVM wallet.
 - **The probe must clamp, not throw, above-limit.** It deliberately quotes the
@@ -533,6 +540,7 @@ same conventions phrased as review rules.
 - [ ] The probe creates no order, or a comment explains why the provider makes
       that impossible
 - [ ] The probe's `spendInfo` sets `skipChecks: true`
+- [ ] The probe's spend target comes from `getProbeAddress()`
 - [ ] The probe clamps rather than throwing `SwapAboveLimitError`
 
 **Errors**
