@@ -31,6 +31,7 @@ import {
   ensureInFuture,
   getContractAddresses,
   getMaxSwappable,
+  getProbeAddress,
   makeSwapPluginQuote,
   mapToRecord,
   SwapOrder
@@ -322,9 +323,9 @@ export function makeNymPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
   }
 
   /**
-   * `getMaxSwappable` probe: build a SwapOrder from a quote alone, targeting the
-   * user's own from-chain refund address so `getMaxSpendable` can estimate fees
-   * WITHOUT creating a live NYM order. The trimmed amount it computes is then run
+   * `getMaxSwappable` probe: build a SwapOrder from a quote alone, targeting a
+   * stand-in from-chain address so `getMaxSpendable` can estimate fees WITHOUT
+   * creating a live NYM order. The trimmed amount it computes is then run
    * through the real `fetchSwapQuoteInner`, which creates exactly one order.
    */
   const fetchProbeOrder = async (
@@ -336,13 +337,13 @@ export function makeNymPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       spendTargets: [
         {
           nativeAmount: quote.sourceAmount,
-          publicAddress: refundAddress
+          publicAddress: getProbeAddress(request, refundAddress)
         }
       ],
       networkFeeOption: 'high',
       // This spend is never broadcast: it exists only so `getMaxSpendable` can
       // price the network fee before the real order (and its payin address)
-      // exists. Its target is the user's own from-chain address, which engines
+      // exists. Its target is usually the user's own address, which engines
       // that compare the spend target against their own public key reject with
       // `SpendToSelfError` (every EVM chain, where the public key *is* the
       // address). That threw out of `getMaxSwappable` and failed every max

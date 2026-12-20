@@ -16,6 +16,7 @@ import {
   JsonObject,
   SwapCurrencyError
 } from 'edge-core-js/types'
+import { ethers } from 'ethers'
 
 import {
   EdgeSwapRequestPlugin,
@@ -240,6 +241,36 @@ export async function makeSwapPluginQuote(
     async close() {}
   }
   return out
+}
+
+/**
+ * Chains where a native transfer that creates its recipient's account costs
+ * extra gas (EIP-2780).
+ */
+const NEW_ACCOUNT_GAS_PLUGIN_IDS: EdgeCurrencyPluginId[] = [
+  'ethereum',
+  'sepolia'
+]
+
+/**
+ * Picks the address a `getMaxSwappable` probe pays while the provider's deposit
+ * address does not exist yet. The wallet's own address has the right format on
+ * every chain, but it also has a balance, so the engine prices a transfer to an
+ * existing account. A deposit address is often new, so where that costs more
+ * this returns an address with no account instead.
+ */
+export const getProbeAddress = (
+  request: EdgeSwapRequestPlugin,
+  ownAddress: string
+): string => {
+  const { fromTokenId, fromWallet } = request
+  const chargesNewAccountGas = NEW_ACCOUNT_GAS_PLUGIN_IDS.some(
+    pluginId => pluginId === fromWallet.currencyInfo.pluginId
+  )
+  if (fromTokenId != null || !chargesNewAccountGas) return ownAddress
+
+  // The last 20 bytes of a hash, so nobody holds a key for this address:
+  return ethers.utils.hexDataSlice(ethers.utils.id(ownAddress), 12)
 }
 
 export const getMaxSwappable = async <T extends any[]>(

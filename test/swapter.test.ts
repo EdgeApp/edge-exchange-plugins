@@ -21,6 +21,8 @@ const HYPE_ADDRESS = '0x2B3c4D5e6F7a8B9c0D1e2F3a4B5c6D7e8F9a0B1c'
 
 /** What the Ethereum engine holds back for the network fee. */
 const ETH_FEE = '196600000000000'
+/** What the same transfer costs when it creates the recipient's account. */
+const NEW_ACCOUNT_ETH_FEE = '1966000000000000'
 
 /**
  * The pair's live range in ETH, and the same bounds in native wei. Both bounds
@@ -79,7 +81,10 @@ const makeFakeWallet = (opts: FakeWalletOpts): EdgeCurrencyWallet => {
     async getMaxSpendable(spendInfo: EdgeSpendInfo) {
       spendLog.push(spendInfo)
       const balance = balanceMap.get(spendInfo.tokenId) ?? '0'
-      return spendInfo.tokenId == null ? sub(balance, ETH_FEE) : balance
+      if (spendInfo.tokenId != null) return balance
+      // Only the wallet's own address has an account on this fake chain:
+      const isNewAccount = spendInfo.spendTargets[0].publicAddress !== address
+      return sub(balance, isNewAccount ? NEW_ACCOUNT_ETH_FEE : ETH_FEE)
     },
     async makeSpend(spendInfo: EdgeSpendInfo): Promise<EdgeTransaction> {
       spendLog.push(spendInfo)
@@ -342,12 +347,12 @@ describe('swapter', function () {
       fromNativeAmount: string
     }
 
-    assert.equal(quote.fromNativeAmount, sub(balance, ETH_FEE))
-    // The fee-estimation probe targets the user's own address, so it must opt
-    // out of the engine's spend checks; the real order must not.
+    // The deposit address may be new, so the probe must not price the user's
+    // own, existing address.
+    assert.equal(quote.fromNativeAmount, sub(balance, NEW_ACCOUNT_ETH_FEE))
     const [probeSpend] = spendLog
     assert.equal(probeSpend.skipChecks, true)
-    assert.equal(probeSpend.spendTargets[0].publicAddress, ETH_ADDRESS)
+    assert.notEqual(probeSpend.spendTargets[0].publicAddress, ETH_ADDRESS)
   })
 
   it('maps the create above-maximum code to an above-limit error', async function () {

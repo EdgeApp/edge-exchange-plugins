@@ -32,6 +32,7 @@ import {
   ensureInFuture,
   getChainAndTokenCodes,
   getMaxSwappable,
+  getProbeAddress,
   InvalidTokenIds,
   makeSwapPluginQuote,
   mapToRecord,
@@ -513,7 +514,7 @@ export function makeSwapterPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
 
   /**
    * `getMaxSwappable` probe: build a `SwapOrder` from the minimum check alone,
-   * targeting the user's own refund address so `getMaxSpendable` can estimate
+   * targeting a stand-in from-chain address so `getMaxSpendable` can estimate
    * fees WITHOUT creating an abandoned Swapter order. Only the `spendInfo`
    * shape is used to price fees, so no quote endpoint is needed here; the
    * trimmed amount it computes is then run through `fetchSwapQuoteInner`, which
@@ -529,13 +530,13 @@ export function makeSwapterPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       spendTargets: [
         {
           nativeAmount: request.nativeAmount,
-          publicAddress: fromAddress
+          publicAddress: getProbeAddress(request, fromAddress)
         }
       ],
       networkFeeOption: 'high',
       // This probe is never broadcast: it exists only so `getMaxSpendable` can
       // price the network fee before the real order (and its deposit address)
-      // exists. Its target is the user's own from-address, which EVM engines
+      // exists. Its target is usually the user's own address, which EVM engines
       // reject with `SpendToSelfError` (the public key IS the address), throwing
       // out of `getMaxSwappable` and failing every max swap from an EVM wallet.
       // The real order below keeps all checks.

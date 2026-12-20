@@ -42,6 +42,7 @@ import {
   ensureInFuture,
   getContractAddresses,
   getMaxSwappable,
+  getProbeAddress,
   InvalidTokenIds,
   makeSwapPluginQuote,
   mapToRecord,
@@ -1039,9 +1040,9 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       // adjusted amount. `getMaxSwappable` reads nothing but `spendInfo`, so
       // creating a real exchange for that probe spends one of Houdini's
       // one-per-minute exchange slots and guarantees the follow-up create is
-      // rate limited, stalling every max quote for the retry window. Stand in
-      // the user's own refund address, which is on the from chain exactly as
-      // the deposit address would be, so fee estimation sees the same shape.
+      // rate limited, stalling every max quote for the retry window.
+      // `getProbeAddress` stands in for the deposit address, so fee estimation
+      // sees the same shape.
       //
       // That holds for an exchange route, whose deposit is a plain transfer. A
       // dex route is a contract call, and its target and calldata exist only
@@ -1054,7 +1055,7 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       return makeHoudiniOrder(
         {
           houdiniId: '',
-          depositAddress: fromAddress,
+          depositAddress: getProbeAddress(request, fromAddress),
           depositTag: undefined,
           expires: undefined,
           inAmount: best.amountIn ?? 0,
@@ -1169,8 +1170,8 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         networkFeeOption: 'high',
         // The probe spend is NEVER broadcast: it exists only so
         // `getMaxSpendable` can price the network fee before a real order (and
-        // its deposit address) exists, so it targets the user's OWN from-chain
-        // address. Engines that compare the spend target against their own
+        // its deposit address) exists, so it usually targets the user's OWN
+        // from-chain address. Engines that compare the spend target against their own
         // public key reject that with `SpendToSelfError` (every EVM chain,
         // where the public key IS the address), and that error escapes
         // `getMaxSwappable` and fails every max swap from an EVM wallet. The
