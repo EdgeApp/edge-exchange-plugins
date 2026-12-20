@@ -182,6 +182,60 @@ describe('mptrade makeMpTradeSpendInfo', function () {
   })
 })
 
+describe('mptrade makeMpTradeSpendInfo gas limit', function () {
+  const makeTokenSpend = (
+    dataBytes: number,
+    overrides: Partial<MpTradeAction> = {},
+    fromTokenId: string | null = USDC
+  ): EdgeSpendInfo =>
+    makeMpTradeSpendInfo({
+      action: makeAction({
+        tx: {
+          to: ROUTER,
+          data: '0x' + 'ab'.repeat(dataBytes),
+          value: '0',
+          chainId: 1
+        },
+        amountIn: makeAmount('12563771', `0x${USDC}`, false),
+        requiresTokenApproval: true,
+        ...overrides
+      }),
+      flow: 'fixed-rate',
+      swapInfo: mpTradeSwapInfo,
+      fromPluginId: 'ethereum',
+      toPluginId: 'ethereum',
+      fromTokenId,
+      toTokenId: null,
+      fromAddress: SENDER,
+      toAddress: SENDER,
+      toWalletId: 'wallet-eth'
+    })
+
+  it('scales with the calldata when an approval comes first', function () {
+    // The 12.563771 USDC route that ran out of gas at the engine's 300,000.
+    const spendInfo = makeTokenSpend(4005)
+    assert.strictEqual(spendInfo.networkFeeOption, 'custom')
+    assert.deepEqual(spendInfo.customNetworkFee, { gasLimit: '2403000' })
+  })
+
+  it('keeps a floor under short calldata', function () {
+    // zkSync needs 1.1 million gas for a 1,221 byte route.
+    const spendInfo = makeTokenSpend(1221)
+    assert.strictEqual(spendInfo.networkFeeOption, 'custom')
+    assert.deepEqual(spendInfo.customNetworkFee, { gasLimit: '1500000' })
+  })
+
+  it('leaves the estimate to the engine without an approval', function () {
+    const transfer = makeTokenSpend(68, { requiresTokenApproval: false })
+    assert.strictEqual(transfer.networkFeeOption, 'high')
+    assert.notProperty(transfer, 'customNetworkFee')
+
+    const native = makeTokenSpend(4005, {}, null)
+    assert.strictEqual(native.networkFeeOption, 'high')
+    assert.notProperty(native, 'customNetworkFee')
+  })
+})
+
 describe('mptrade makeMpTradeSpendInfo route models', function () {
   it('sends no memo when an EVM route carries no calldata', function () {
     // Every EVM -> alt-vm route observed is a plain value send to the bridge

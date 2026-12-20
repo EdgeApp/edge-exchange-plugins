@@ -1,4 +1,4 @@
-import { ceil, floor, gt, lt, mul } from 'biggystring'
+import { ceil, floor, gt, lt, max, mul } from 'biggystring'
 import {
   asArray,
   asBoolean,
@@ -147,6 +147,14 @@ const MAJOR_CURRENCY_CODES = new Set([
 // runs, so a transient failure is worth retrying, but `approve` waits on this
 // budget, so it stays under four seconds.
 const REGISTER_RETRY_DELAYS_MS = [250, 500, 1000, 2000]
+
+// A swap behind an approval is built before the approval is mined, so nodes
+// cannot estimate its gas, and `getAction` reports none. Calldata carries every
+// hop of the route, so its size bounds the gas: across 192 live quotes on nine
+// chains, this limit was 1.15 to 4.2 times what the router call needed, which
+// ran from 0.38 to 5.4 million.
+const APPROVED_SWAP_GAS_PER_BYTE = '600'
+const APPROVED_SWAP_MIN_GAS = '1500000'
 
 // MoonPay Trade explorer base for the saved swap action.
 const ORDER_URI = 'https://scan.swaps.xyz/transactions/'
@@ -398,7 +406,8 @@ export interface MpTradeSpendContext {
  *
  * - `evm`: send `tx.data` calldata to the router at `tx.to`. A native source
  *   funds the router with `tx.value`; an ERC20 source must first approve
- *   `tx.to` (see the plugin's `fetchSwapQuoteInner`).
+ *   `tx.to` (see the plugin's `fetchSwapQuoteInner`) and sets its own gas
+ *   limit, since the engine's fallback is sized for a token transfer.
  * - `solana`: hand the engine the unsigned transaction; the spend target is
  *   descriptive only.
  * - `alt-vm`: pay `tx.value` to the deposit address at `tx.to`, carrying
@@ -427,6 +436,7 @@ export const makeMpTradeSpendInfo = (
   let publicAddress: string
   let memos: EdgeMemo[] = []
   let otherParams: EdgeSpendInfo['otherParams']
+  let gasLimit: string | undefined
 
   switch (vmId) {
     case 'solana': {
@@ -459,6 +469,13 @@ export const makeMpTradeSpendInfo = (
       // the engine build a data field of `0x` for no reason.
       const data = tx.data.replace(/^0x/, '')
       if (data !== '') memos = [{ type: 'hex', value: data }]
+      if (fromTokenId != null && action.requiresTokenApproval) {
+        const byteLength = Math.ceil(data.length / 2).toString()
+        gasLimit = max(
+          APPROVED_SWAP_MIN_GAS,
+          mul(byteLength, APPROVED_SWAP_GAS_PER_BYTE)
+        )
+      }
       break
     }
   }
@@ -473,7 +490,9 @@ export const makeMpTradeSpendInfo = (
     ],
     memos,
     ...(otherParams == null ? {} : { otherParams }),
-    networkFeeOption: 'high',
+    ...(gasLimit == null
+      ? { networkFeeOption: 'high' }
+      : { networkFeeOption: 'custom', customNetworkFee: { gasLimit } }),
     assetAction: {
       assetActionType: 'swap'
     },
