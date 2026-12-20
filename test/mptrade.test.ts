@@ -6,6 +6,7 @@ import {
   EdgeSwapPlugin,
   EdgeSwapRequest,
   EdgeTransaction,
+  SwapAboveLimitError,
   SwapBelowLimitError
 } from 'edge-core-js/types'
 import { describe, it } from 'mocha'
@@ -581,9 +582,17 @@ const makeSolanaPlugin = (
     makePluginOpts(response, pathsResponse, registerLog, uriLog)
   )
 
-/** A getAction error body: `{ success: false, error: { code, message } }`. */
-const errorBody = (code: string, message = '', status = 400): FakeResponse => ({
-  body: { success: false, error: { code, message } },
+/**
+ * A getAction error body: `{ success: false, error: { code, message, details } }`.
+ * `details` is left out unless given, as on a rejection that names no limit.
+ */
+const errorBody = (
+  code: string,
+  message = '',
+  status = 400,
+  details?: unknown
+): FakeResponse => ({
+  body: { success: false, error: { code, message, details } },
   ok: false,
   status
 })
@@ -626,6 +635,15 @@ const expectErrorName = async (
     (error: unknown) => assert.equal((error as Error).name, expectedName)
   )
 }
+
+const fetchQuoteError = async (
+  plugin: EdgeSwapPlugin,
+  request: EdgeSwapRequest
+): Promise<unknown> =>
+  await plugin.fetchSwapQuote(request, undefined, { infoPayload: {} }).then(
+    () => assert.fail('expected the quote to fail'),
+    (error: unknown) => error
+  )
 
 // An otherwise-valid getAction success body, reused by the success-guard tests.
 const okAction = (overrides: Partial<MpTradeAction> = {}): FakeResponse => ({
@@ -751,27 +769,31 @@ describe('mptrade fetchSwapQuote getPaths pre-check', function () {
     )
   })
 
-  it('throws SwapAboveLimitError before getAction when over the route maximum', async function () {
-    // 0.01 ETH against a 0.001 ETH ceiling.
-    await expectErrorName(
-      makePlugin(
-        okAction(),
-        openPaths({
-          paths: [
-            {
-              chainId: 1,
-              supportsExactAmountIn: true,
-              amountLimits: {
-                minAmount: null,
-                maxAmount: '0.001'
-              }
+  it('sends an explicit amount above the published maximum to getAction', async function () {
+    // 0.01 ETH against a 0.001 ETH published maximum. MoonPay Trade quotes
+    // amounts well above it, which leaves the answer to getAction.
+    const uriLog: string[] = []
+    const quote = await makePlugin(
+      okAction(),
+      openPaths({
+        paths: [
+          {
+            chainId: 1,
+            supportsExactAmountIn: true,
+            amountLimits: {
+              minAmount: null,
+              maxAmount: '0.001'
             }
-          ]
-        })
-      ),
-      usdcRequest(),
-      'SwapAboveLimitError'
-    )
+          }
+        ]
+      }),
+      undefined,
+      uriLog
+    ).fetchSwapQuote(usdcRequest(), undefined, { infoPayload: {} })
+
+    assert.equal(quote.fromNativeAmount, '10000000000000000')
+    const actionUri = uriLog.find(uri => uri.includes('/getAction')) ?? ''
+    assert.include(actionUri, 'amount=10000000000000000&')
   })
 
   it('reports the below-limit minimum in base units, not the decimal string', async function () {
@@ -864,7 +886,7 @@ describe('mptrade fetchSwapQuote getPaths pre-check', function () {
   it('clamps a max request to the route ceiling instead of failing', async function () {
     // A `max` quote arrives as a `from` quote for the whole balance. A wallet
     // richer than the route's ceiling must quote AT the ceiling; only an
-    // explicit over-limit amount is an error.
+    // explicit amount is sent as asked.
     const wallet = ethWallet(new Map([[USDC, '10000000']]))
     const quote = await makePlugin(
       // The response echoes the CLAMPED source amount, as the live API does.
@@ -932,6 +954,109 @@ describe('mptrade fetchSwapQuote getAction error classification', function () {
       usdcRequest(),
       'SwapAboveLimitError'
     )
+  })
+
+  it('reports the limits getAction names in base units', async function () {
+    // Live replies carry the limit as a number in whole source tokens.
+    const below = await fetchQuoteError(
+      makePlugin(
+        errorBody('AMOUNT_TOO_LOW', '', 400, { minAmount: 0.00552884 })
+      ),
+      usdcRequest()
+    )
+    assert.equal((below as Error).name, 'SwapBelowLimitError')
+    assert.equal((below as SwapBelowLimitError).nativeMin, '5528840000000000')
+
+    const above = await fetchQuoteError(
+      makePlugin(errorBody('AMOUNT_TOO_HIGH', '', 400, { maxAmount: 28.56 })),
+      usdcRequest()
+    )
+    assert.equal((above as Error).name, 'SwapAboveLimitError')
+    assert.equal(
+      (above as SwapAboveLimitError).nativeMax,
+      '28560000000000000000'
+    )
+  })
+
+  it('reports a limit small enough to print as an exponent', async function () {
+    // `String(1e-7)` is '1e-7', which still has to scale to base units.
+    const error = await fetchQuoteError(
+      makePlugin(errorBody('AMOUNT_TOO_LOW', '', 400, { minAmount: 1e-7 })),
+      usdcRequest()
+    )
+    assert.equal((error as SwapBelowLimitError).nativeMin, '100000000000')
+  })
+
+  it('rounds a reported limit into the range the route allows', async function () {
+    // A 6-decimal source cannot express these limits exactly: the minimum
+    // rounds up and the maximum rounds down.
+    const request = usdcRequest({
+      fromWallet: ethWallet(new Map([[USDC, '10000000']])),
+      fromTokenId: USDC,
+      toTokenId: USDT,
+      nativeAmount: '3000000'
+    })
+    const paths = openPaths({ srcToken: { decimals: 6 } })
+    const below = await fetchQuoteError(
+      makePlugin(
+        errorBody('AMOUNT_TOO_LOW', '', 400, { minAmount: 5.5000001 }),
+        paths
+      ),
+      request
+    )
+    assert.equal((below as SwapBelowLimitError).nativeMin, '5500001')
+    const above = await fetchQuoteError(
+      makePlugin(
+        errorBody('AMOUNT_TOO_HIGH', '', 400, { maxAmount: 2.9999999 }),
+        paths
+      ),
+      request
+    )
+    assert.equal((above as SwapAboveLimitError).nativeMax, '2999999')
+  })
+
+  it('reports the limit of an unpublished code classified by its message', async function () {
+    const below = await fetchQuoteError(
+      makePlugin(
+        errorBody('NO_QUOTE', 'Amount too low', 400, { minAmount: 0.02 })
+      ),
+      usdcRequest()
+    )
+    assert.equal((below as SwapBelowLimitError).nativeMin, '20000000000000000')
+    const above = await fetchQuoteError(
+      makePlugin(
+        errorBody('NO_QUOTE', 'Amount too high', 400, { maxAmount: 0.005 })
+      ),
+      usdcRequest()
+    )
+    assert.equal((above as SwapAboveLimitError).nativeMax, '5000000000000000')
+  })
+
+  it('still classifies a limit error whose details are unusable', async function () {
+    // The code alone settles the error type, so odd details only cost the
+    // amount. A limit of zero bounds nothing.
+    const unusable = [
+      undefined,
+      null,
+      'n/a',
+      {},
+      { minAmount: 'abc', maxAmount: '1,000' },
+      { minAmount: 0, maxAmount: 0 }
+    ]
+    for (const details of unusable) {
+      const below = await fetchQuoteError(
+        makePlugin(errorBody('AMOUNT_TOO_LOW', '', 400, details)),
+        usdcRequest()
+      )
+      assert.equal((below as Error).name, 'SwapBelowLimitError')
+      assert.equal((below as SwapBelowLimitError).nativeMin, '')
+      const above = await fetchQuoteError(
+        makePlugin(errorBody('AMOUNT_TOO_HIGH', '', 400, details)),
+        usdcRequest()
+      )
+      assert.equal((above as Error).name, 'SwapAboveLimitError')
+      assert.equal((above as SwapAboveLimitError).nativeMax, '')
+    }
   })
 
   it('maps an unsupported-route error code to SwapCurrencyError', async function () {

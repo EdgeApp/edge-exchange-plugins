@@ -244,10 +244,21 @@ const asMpTradePaths = asObject({
   paths: asArray(asMpTradePath)
 })
 
+/**
+ * The limit a rejected amount was measured against, as a JSON number in whole
+ * source tokens. Read through `asMaybe` at both levels, since a rejection is
+ * worth classifying whatever shape its details take.
+ */
+const asMpTradeErrorDetails = asObject({
+  minAmount: asMaybe(asNumber),
+  maxAmount: asMaybe(asNumber)
+})
+
 const asMpTradeError = asObject({
   success: asValue(false),
   error: asObject({
     code: asString,
+    details: asMaybe(asMpTradeErrorDetails),
     message: asOptional(asString, ''),
     statusCode: asOptional(asNumber)
   })
@@ -354,7 +365,9 @@ interface MpTradeRoute {
   toChainId: string
   fromTokenAddress: string
   toTokenAddress: string
-  /** The requested amount, clamped to the route ceiling on a max request. */
+  /** The source token's decimals, which scale the limits `getAction` reports. */
+  fromDecimals: number
+  /** The requested amount, clamped to the published maximum on a max request. */
   swapAmount: string
 }
 
@@ -563,10 +576,11 @@ const CURRENCY_ERROR_KEYWORDS = [
 ]
 
 /**
- * Scale a decimal `getPaths` limit into the source token's base units, which is
- * what every amount on an `EdgeSwapRequest` is expressed in. A token with few
- * decimals can leave a fractional residue, so a floor limit rounds UP and a
- * ceiling limit rounds DOWN — neither may widen the range the route allows.
+ * Scale a limit in whole source tokens, as `getPaths` and a `getAction`
+ * rejection both report it, into the base units every `EdgeSwapRequest` amount
+ * uses. A token with few decimals can leave a fractional residue. A floor limit
+ * rounds UP and a ceiling limit rounds DOWN, because neither may widen the
+ * range the route allows.
  */
 const limitToNative = (
   limit: string,
@@ -580,27 +594,39 @@ const limitToNative = (
 /**
  * Translate a MoonPay Trade error response into the closest Edge swap error,
  * classifying on the published `code`. `status` is the HTTP status the body
- * arrived with, used only by the keyword fallback.
+ * arrived with, used only by the keyword fallback. `fromDecimals` scales the
+ * limit a rejection names; without it, or without a limit above zero, the limit
+ * error carries no amount.
  */
 const throwMpTradeError = (
   swapInfo: EdgeSwapInfo,
   swapError: MpTradeError,
   request: EdgeSwapRequestPlugin,
   endpoint: string,
-  status: number
+  status: number,
+  fromDecimals?: number
 ): never => {
-  const { code, message, statusCode } = swapError.error
+  const { code, details, message, statusCode } = swapError.error
   const providerError = new Error(
     `MoonPay Trade ${endpoint} failed: ${code}${
       message !== '' ? ` (${message})` : ''
     }`
   )
+  const toNativeLimit = (
+    limit: number | undefined,
+    roundUp: boolean
+  ): string | undefined =>
+    fromDecimals == null || limit == null || limit <= 0
+      ? undefined
+      : limitToNative(String(limit), fromDecimals, roundUp)
+  const nativeMin = toNativeLimit(details?.minAmount, true)
+  const nativeMax = toNativeLimit(details?.maxAmount, false)
 
   if (BELOW_LIMIT_CODES.has(code)) {
-    throw new SwapBelowLimitError(swapInfo, undefined, 'from')
+    throw new SwapBelowLimitError(swapInfo, nativeMin, 'from')
   }
   if (ABOVE_LIMIT_CODES.has(code)) {
-    throw new SwapAboveLimitError(swapInfo, undefined, 'from')
+    throw new SwapAboveLimitError(swapInfo, nativeMax, 'from')
   }
   if (code === 'GEO_BLOCKED') {
     throw new SwapPermissionError(swapInfo, 'geoRestriction')
@@ -619,10 +645,10 @@ const throwMpTradeError = (
 
   const upper = `${code} ${message}`.toUpperCase()
   if (BELOW_LIMIT_KEYWORDS.some(keyword => upper.includes(keyword))) {
-    throw new SwapBelowLimitError(swapInfo, undefined, 'from')
+    throw new SwapBelowLimitError(swapInfo, nativeMin, 'from')
   }
   if (ABOVE_LIMIT_KEYWORDS.some(keyword => upper.includes(keyword))) {
-    throw new SwapAboveLimitError(swapInfo, undefined, 'from')
+    throw new SwapAboveLimitError(swapInfo, nativeMax, 'from')
   }
   if (CURRENCY_ERROR_KEYWORDS.some(keyword => upper.includes(keyword))) {
     throw new SwapCurrencyError(swapInfo, request)
@@ -693,10 +719,11 @@ export function makeMpTradeBasedPlugin(
 
   /**
    * Everything `getPaths` settles about a pair: whether a route exists at all,
-   * and what amount that route will accept. `getAction` answers both only by
-   * failing, so asking first turns an unsupported pair or an out-of-bounds
-   * amount into the typed error the core ranks against the other providers
-   * instead of a generic route failure.
+   * and the smallest amount it will accept. `getAction` answers both only by
+   * failing, so asking first turns an unsupported pair or a too-small amount
+   * into the typed error the core ranks against the other providers instead of
+   * a generic route failure. The published maximum is only a suggestion, which
+   * a max request quotes at.
    */
   const fetchRoute = async (
     request: EdgeSwapRequestPlugin,
@@ -801,16 +828,14 @@ export function makeMpTradeBasedPlugin(
     if (minAmount != null && lt(nativeAmount, minAmount)) {
       throw new SwapBelowLimitError(swapInfo, minAmount, 'from')
     }
-    // A `max` request reaches here as a `from` quote for the entire balance, so
-    // a wallet richer than the route's ceiling should quote AT that ceiling.
-    // Only an explicit amount above it is an error.
-    let swapAmount = nativeAmount
-    if (maxAmount != null && gt(swapAmount, maxAmount)) {
-      if (!isMaxRequest) {
-        throw new SwapAboveLimitError(swapInfo, maxAmount, 'from')
-      }
-      swapAmount = maxAmount
-    }
+    // `getAction` quotes amounts above the published maximum, which makes it
+    // the only authority on an explicit amount. A `max` request reaches here as
+    // a `from` quote for the entire balance, and a wallet richer than the
+    // published maximum quotes AT that maximum.
+    const swapAmount =
+      isMaxRequest && maxAmount != null && gt(nativeAmount, maxAmount)
+        ? maxAmount
+        : nativeAmount
 
     return {
       fromPluginId,
@@ -819,6 +844,7 @@ export function makeMpTradeBasedPlugin(
       toChainId,
       fromTokenAddress,
       toTokenAddress,
+      fromDecimals: decimals,
       swapAmount
     }
   }
@@ -836,6 +862,7 @@ export function makeMpTradeBasedPlugin(
       toChainId,
       fromTokenAddress,
       toTokenAddress,
+      fromDecimals,
       swapAmount
     } = await fetchRoute(request, isMaxRequest)
 
@@ -868,7 +895,8 @@ export function makeMpTradeBasedPlugin(
         swapError,
         request,
         'getAction',
-        response.status
+        response.status,
+        fromDecimals
       )
     }
     if (!response.ok) {
