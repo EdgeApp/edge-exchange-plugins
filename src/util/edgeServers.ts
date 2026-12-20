@@ -1,4 +1,4 @@
-import { asArray, asMaybe, asObject, asString, Cleaner } from 'cleaners'
+import { asArray, asString } from 'cleaners'
 import { EdgeLog } from 'edge-core-js/types'
 
 /** Edge's production info servers. */
@@ -36,19 +36,12 @@ const asServerList = (raw: unknown): readonly string[] => {
   return list
 }
 
-/** A server list, or `fallback` when the list is missing or malformed. */
-const asServerListOr = (
-  fallback: readonly string[]
-): Cleaner<readonly string[]> => asMaybe(asServerList, fallback)
-
-const asEdgeServers = asObject({
-  infoServers: asServerListOr(DEFAULT_INFO_SERVERS),
-  ratesServers: asServerListOr(DEFAULT_RATES_SERVERS),
-  ratesServersV3: asServerListOr(DEFAULT_RATES_SERVERS_V3)
-})
-
 /** The Edge info and rates servers a plugin talks to. */
-export type EdgeServers = ReturnType<typeof asEdgeServers>
+export interface EdgeServers {
+  infoServers: readonly string[]
+  ratesServers: readonly string[]
+  ratesServersV3: readonly string[]
+}
 
 const DEFAULT_EDGE_SERVERS: EdgeServers = {
   infoServers: DEFAULT_INFO_SERVERS,
@@ -67,23 +60,32 @@ const DEFAULT_EDGE_SERVERS: EdgeServers = {
  * builds, and a mistake in one must never stop a release build's swaps.
  */
 export function edgeServersOf(initOptions: unknown, log: EdgeLog): EdgeServers {
-  const servers = asMaybe(asEdgeServers, DEFAULT_EDGE_SERVERS)(initOptions)
-  if (typeof initOptions === 'object' && initOptions != null) {
-    const raw: { [key: string]: unknown } = { ...initOptions }
-    for (const key of Object.keys(DEFAULT_EDGE_SERVERS)) {
-      if (raw[key] == null) continue
-      try {
-        asServerList(raw[key])
-      } catch (error: unknown) {
-        log.warn(
-          `Ignoring a malformed ${key} init option (${String(
-            error
-          )}): using Edge's servers`
-        )
-      }
+  const raw: { [key: string]: unknown } =
+    typeof initOptions === 'object' && initOptions != null
+      ? { ...initOptions }
+      : {}
+
+  // Parses one list once: the fallback and its warning come from the same
+  // check.
+  const listOf = (key: keyof EdgeServers): readonly string[] => {
+    if (raw[key] == null) return DEFAULT_EDGE_SERVERS[key]
+    try {
+      return asServerList(raw[key])
+    } catch (error: unknown) {
+      log.warn(
+        `Ignoring a malformed ${key} init option (${String(
+          error
+        )}): using Edge's servers`
+      )
+      return DEFAULT_EDGE_SERVERS[key]
     }
   }
-  return servers
+
+  return {
+    infoServers: listOf('infoServers'),
+    ratesServers: listOf('ratesServers'),
+    ratesServersV3: listOf('ratesServersV3')
+  }
 }
 
 /** An exchange-info answer and when it arrived. */

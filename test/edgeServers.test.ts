@@ -137,6 +137,20 @@ describe('edgeServersOf', function () {
     assert.match(warnings[0], /^Ignoring a malformed ratesServers init option/)
   })
 
+  it('reads each list once, for both the value and the warning', function () {
+    const { log, warnings } = makeWarningLog()
+    let reads = 0
+    const initOptions = {
+      get ratesServers(): unknown {
+        ++reads
+        return 'bad'
+      }
+    }
+    assert.deepEqual(edgeServersOf(initOptions, log), defaults)
+    assert.equal(reads, 1)
+    assert.lengthOf(warnings, 1)
+  })
+
   it('warns about nothing for missing, null or well-formed lists', function () {
     const { log, warnings } = makeWarningLog()
     edgeServersOf({ apiKey: 'key' }, log)
