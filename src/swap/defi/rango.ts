@@ -28,6 +28,7 @@ import { ethers } from 'ethers'
 import { base64 } from 'rfc4648'
 
 import { rango as rangoMapping } from '../../mappings/rango'
+import { edgeServersOf, makeInfoCache } from '../../util/edgeServers'
 import {
   getMaxSwappable,
   makeSwapPluginQuote,
@@ -446,12 +447,12 @@ const asSwapResponse = asObject({
 
 type ExchangeInfo = ReturnType<typeof asExchangeInfo>
 
-let exchangeInfo: ExchangeInfo | undefined
-let exchangeInfoLastUpdate = 0
+const exchangeInfoCache = makeInfoCache<ExchangeInfo>()
 
 export function makeRangoPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
   const { io, log } = opts
   const { fetchCors = io.fetch } = io
+  const { infoServers, ratesServersV3 } = edgeServersOf(opts.initOptions, log)
   const { appId, rangoApiKey, referrerAddress, referrerFee } = asInitOptions(
     opts.initOptions
   )
@@ -523,20 +524,22 @@ export function makeRangoPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       throw new SwapCurrencyError(swapInfo, request)
     }
 
+    const cachedInfo = exchangeInfoCache(infoServers, appId)
+
     const now = Date.now()
     if (
-      now - exchangeInfoLastUpdate > EXCHANGE_INFO_UPDATE_FREQ_MS ||
-      exchangeInfo == null
+      now - cachedInfo.lastUpdate > EXCHANGE_INFO_UPDATE_FREQ_MS ||
+      cachedInfo.info == null
     ) {
       try {
         const exchangeInfoResponse = await promiseWithTimeout(
-          fetchInfo(fetchCors, `v1/exchangeInfo/${appId}`)
+          fetchInfo(fetchCors, infoServers, `v1/exchangeInfo/${appId}`)
         )
 
         if (exchangeInfoResponse.ok === true) {
           const json = await exchangeInfoResponse.json()
-          exchangeInfo = asExchangeInfo(json)
-          exchangeInfoLastUpdate = now
+          cachedInfo.info = asExchangeInfo(json)
+          cachedInfo.lastUpdate = now
         } else {
           // Error is ok. We just use defaults
           const text: string = await exchangeInfoResponse.text()
@@ -552,8 +555,8 @@ export function makeRangoPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       }
     }
 
-    if (exchangeInfo != null) {
-      const { rango } = exchangeInfo.swap.plugins
+    if (cachedInfo.info != null) {
+      const { rango } = cachedInfo.info.swap.plugins
       rangoServers = rango?.rangoServers ?? rangoServers
     }
 
@@ -705,11 +708,16 @@ export function makeRangoPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
                   ],
                   fiat: []
                 }
-                const v3Response = await fetchRatesV3(fetchCors, 'v3/rates', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify(v3Body)
-                })
+                const v3Response = await fetchRatesV3(
+                  fetchCors,
+                  ratesServersV3,
+                  'v3/rates',
+                  {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(v3Body)
+                  }
+                )
                 if (v3Response.ok) {
                   const v3Json = await v3Response.json()
                   const v3 = asV3RatesParams(v3Json)
