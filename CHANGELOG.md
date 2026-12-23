@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- fixed: (Xgram) Send the deposit amount the order requires on reverse quotes
+- fixed: (Xgram) Report limit, region, and unsupported pair errors without requesting a second order
+
 ## 2.64.1 (2026-12-16)
 
 - changed: (Godex) Send affiliate_id on the /info and /info-revert rate requests, as /transaction already does

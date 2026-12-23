@@ -2,11 +2,24 @@ import {
   EdgeCurrencyWallet,
   EdgeSpendInfo,
   EdgeSwapRequest,
+  EdgeToken,
+  EdgeTokenMap,
   EdgeTransaction
 } from 'edge-core-js/types'
 
 export const BTC_ADDRESS = 'bc1qtestrefundaddress0000000000000000000000'
 export const ETH_ADDRESS = '0x9A5c4A9F9E6f3fC7f8E1B8B0C9d5e6A7B8C9d0E1'
+
+export const makeFakeToken = (
+  currencyCode: string,
+  contractAddress: string,
+  multiplier: string
+): EdgeToken => ({
+  currencyCode,
+  displayName: currencyCode,
+  denominations: [{ name: currencyCode, multiplier }],
+  networkLocation: { contractAddress }
+})
 
 /**
  * A wallet with one denomination and one address, enough for a central swap
@@ -16,7 +29,8 @@ export const makeFakeWallet = (
   pluginId: string,
   currencyCode: string,
   address: string,
-  multiplier: string
+  multiplier: string,
+  allTokens: EdgeTokenMap = {}
 ): EdgeCurrencyWallet => {
   const currencyInfo = {
     pluginId,
@@ -29,7 +43,7 @@ export const makeFakeWallet = (
     currencyConfig: {
       // `SwapCurrencyError` reads the pluginId through here.
       currencyInfo,
-      allTokens: {}
+      allTokens
     },
     async getAddresses() {
       return [{ addressType: 'publicAddress', publicAddress: address }]

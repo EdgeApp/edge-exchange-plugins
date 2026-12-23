@@ -1,10 +1,10 @@
+import { abs, ceil, floor, gt, lte, mul, sub } from 'biggystring'
 import {
   asArray,
   asDate,
   asEither,
   asMaybe,
   asObject,
-  asOptional,
   asString,
   asValue
 } from 'cleaners'
@@ -71,16 +71,28 @@ const addressTypeMap: StringMap = {
 }
 
 type XgramRateType = 'fixed' | 'float'
+// Allows the side of a quote that the user picked to differ from the request by
+// 1/1000, which covers Xgram rounding to fewer decimals than the asset has.
+const AMOUNT_TOLERANCE_DIVISOR = '1000'
 const ccyAmountLimitRegex = /ccyAmount must be ([><])\s*([\d.]+)/
 
+const TYPED_SWAP_ERROR_NAMES = [
+  'SwapAboveLimitError',
+  'SwapBelowLimitError',
+  'SwapCurrencyError',
+  'SwapPermissionError'
+]
+
+// The edge-core-js swap error constructors return a plain `Error` with a
+// `name`, so `instanceof` never matches them.
 const isTypedSwapError = (error: unknown): boolean =>
-  error instanceof SwapAboveLimitError ||
-  error instanceof SwapBelowLimitError ||
-  error instanceof SwapCurrencyError ||
-  error instanceof SwapPermissionError
+  error instanceof Error && TYPED_SWAP_ERROR_NAMES.includes(error.name)
+
+const matchesRequest = (amount: string, requested: string): boolean =>
+  lte(mul(abs(sub(amount, requested)), AMOUNT_TOLERANCE_DIVISOR), requested)
 
 export function makeXgramPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
-  const { io } = opts
+  const { io, log } = opts
 
   const { fetchCors = io.fetch } = io
   const { apiKey } = asInitOptions(opts.initOptions)
@@ -124,11 +136,13 @@ export function makeXgramPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       throw new SwapCurrencyError(swapInfo, request)
     }
 
+    // Returns the raw reply to an accepted order, so that the caller can clean it
+    // outside the rate-type fallback. Throws when Xgram refuses the order.
     async function createOrder(
       isSelling: boolean,
       largeDenomAmount: string,
       rateType: XgramRateType
-    ): Promise<XgramResponse> {
+    ): Promise<unknown> {
       const createExchangeUrl = isSelling ? newExchange : newRevExchange
 
       const qs = new URLSearchParams({
@@ -157,11 +171,43 @@ export function makeXgramPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
           `Xgram create order failed: HTTP ${orderResponse.status}`
         )
       })
-      const quoteFor = request.quoteFor === 'from' ? 'from' : 'to'
-      const quoteReply = asXgramQuoteReply(orderResponseJson)
+      if (asMaybe(asXgramAccepted)(orderResponseJson) != null) {
+        return orderResponseJson
+      }
 
-      if ('errors' in quoteReply) {
-        const errors = quoteReply.errors
+      const logUnexpectedReply = (): Error => {
+        log.warn(
+          `Unexpected Xgram API response: HTTP ${orderResponse.status}`,
+          JSON.stringify(orderResponseJson)
+        )
+        return new Error(
+          `Xgram create order failed: HTTP ${orderResponse.status}`
+        )
+      }
+
+      const errorReply = asMaybe(asXgramErrorReply)(orderResponseJson)
+      if (errorReply == null) throw logUnexpectedReply()
+
+      const quoteFor = request.quoteFor === 'from' ? 'from' : 'to'
+      // Rounds inward, so that a limit never admits an amount Xgram rejects.
+      const throwLimitError = (bound: 'min' | 'max', limit: string): never => {
+        const nativeLimit = denominationToNative(
+          isSelling ? request.fromWallet : request.toWallet,
+          limit,
+          isSelling ? request.fromTokenId : request.toTokenId
+        )
+        if (bound === 'min') {
+          throw new SwapBelowLimitError(
+            swapInfo,
+            ceil(nativeLimit, 0),
+            quoteFor
+          )
+        }
+        throw new SwapAboveLimitError(swapInfo, floor(nativeLimit, 0), quoteFor)
+      }
+
+      if ('errors' in errorReply) {
+        const errors = errorReply.errors
 
         if (errors.find(error => error.code === 'REGION_UNSUPPORTED') != null) {
           throw new SwapPermissionError(swapInfo, 'geoRestriction')
@@ -176,72 +222,33 @@ export function makeXgramPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
           .map(e => asMaybe(asXgramLimitError)(e))
           .find(e => e != null)
 
-        if (limitError?.code === 'BELOW_LIMIT') {
-          const nativeLimit = denominationToNative(
-            isSelling ? request.fromWallet : request.toWallet,
-            isSelling
-              ? limitError.sourceAmountLimit
-              : limitError.destinationAmountLimit,
-            isSelling ? request.fromTokenId : request.toTokenId
+        const limit = isSelling
+          ? limitError?.sourceAmountLimit
+          : limitError?.destinationAmountLimit
+        if (limitError != null && limit != null) {
+          throwLimitError(
+            limitError.code === 'BELOW_LIMIT' ? 'min' : 'max',
+            limit
           )
-
-          throw new SwapBelowLimitError(swapInfo, nativeLimit, quoteFor)
         }
-        if (limitError?.code === 'ABOVE_LIMIT') {
-          const nativeLimit = denominationToNative(
-            isSelling ? request.fromWallet : request.toWallet,
-            isSelling
-              ? limitError.sourceAmountLimit
-              : limitError.destinationAmountLimit,
-            isSelling ? request.fromTokenId : request.toTokenId
-          )
-          throw new SwapAboveLimitError(swapInfo, nativeLimit, quoteFor)
-        }
-        throw new Error('Xgram create order error')
-      }
-      if ('error' in quoteReply) {
-        const match = ccyAmountLimitRegex.exec(quoteReply.error)
-        if (match != null) {
-          const [, direction, limitStr] = match
-          const nativeLimit = denominationToNative(
-            isSelling ? request.fromWallet : request.toWallet,
-            limitStr,
-            isSelling ? request.fromTokenId : request.toTokenId
-          )
-          if (direction === '>') {
-            throw new SwapBelowLimitError(swapInfo, nativeLimit, quoteFor)
-          }
-          throw new SwapAboveLimitError(swapInfo, nativeLimit, quoteFor)
-        }
-
-        throw new Error(`Xgram: ${quoteReply.error}`)
+        throw logUnexpectedReply()
       }
 
-      if (quoteReply.ccyAmountToExpected == null && isSelling) {
-        throw new Error('Xgram quote missing ccyAmountToExpected')
+      const match = ccyAmountLimitRegex.exec(errorReply.error)
+      if (match != null) {
+        const [, direction, limitStr] = match
+        throwLimitError(direction === '>' ? 'min' : 'max', limitStr)
       }
 
-      return {
-        id: quoteReply.id,
-        validUntil: quoteReply.expiresAt,
-        // The two Xgram endpoints label the amounts oppositely, so the
-        // reverse branch reads the "to" field into fromAmount and the "from"
-        // field into toAmount. Forward (sell) quotes come from `newExchange`,
-        // where ccyAmountFrom is the send side and ccyAmountToExpected is the
-        // receive side. Reverse (buy) quotes come from `newRevExchange`, which
-        // fixes the destination amount and inverts the fields: there
-        // ccyAmountFrom is the receive (to) side and ccyAmountToExpected is the
-        // send (from) side. Map each field to the correct side per direction.
-        fromAmount: isSelling
-          ? quoteReply.ccyAmountFrom
-          : quoteReply.ccyAmountToExpected ?? largeDenomAmount,
-        toAmount: isSelling
-          ? quoteReply.ccyAmountToExpected != null
-            ? quoteReply.ccyAmountToExpected.toString()
-            : largeDenomAmount
-          : quoteReply.ccyAmountFrom,
-        payinAddress: quoteReply.depositAddress,
-        payinExtraId: quoteReply.depositTag
+      throw new Error(`Xgram: ${errorReply.error}`)
+    }
+
+    function cleanOrderReply(orderReply: unknown): XgramQuote {
+      try {
+        return asXgramQuote(orderReply)
+      } catch (error: unknown) {
+        log.warn('Unexpected Xgram API response:', JSON.stringify(orderReply))
+        throw error
       }
     }
 
@@ -258,42 +265,80 @@ export function makeXgramPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       // (limits, unsupported pair, geo restriction) apply to both rate types
       // and are rethrown without a retry. Float orders lock no rate, so the
       // resulting quote is flagged as an estimate.
-      let order: XgramResponse
+      let orderReply: unknown
       let isEstimate = false
       try {
-        order = await createOrder(isSelling, largeDenomAmount, 'fixed')
+        orderReply = await createOrder(isSelling, largeDenomAmount, 'fixed')
       } catch (error: unknown) {
         if (isTypedSwapError(error)) throw error
-        order = await createOrder(isSelling, largeDenomAmount, 'float')
+        orderReply = await createOrder(isSelling, largeDenomAmount, 'float')
         isEstimate = true
       }
-      const {
-        fromAmount,
-        toAmount,
-        payinAddress,
-        payinExtraId,
-        id,
-        validUntil
-      } = order
 
-      const fromNativeAmount = denominationToNative(
-        request.fromWallet,
-        fromAmount.toString(),
-        request.fromTokenId
+      // The order exists by now, so the checks from here on sit outside the
+      // rate-type fallback above, where a failure would create a second order.
+      //
+      // Both endpoints label the amounts the same way: ccyAmountFrom is the
+      // deposit Xgram requires, and ccyAmountToExpected is the payout. On
+      // 2026-12-23 a reverse request for 1000 USDC, paid in USDT, returned
+      // ccyAmountToExpected "1000" and ccyAmountFrom 1006.782168.
+      const {
+        ccyAmountFrom,
+        ccyAmountToExpected,
+        depositAddress,
+        depositTag,
+        expiresAt,
+        id
+      } = cleanOrderReply(orderReply)
+
+      // Xgram can return more decimals than the asset has. Round the deposit up
+      // so it never falls short of the order, and the payout down.
+      const fromNativeAmount = ceil(
+        denominationToNative(
+          request.fromWallet,
+          ccyAmountFrom,
+          request.fromTokenId
+        ),
+        0
       )
-      const toNativeAmount = denominationToNative(
-        request.toWallet,
-        toAmount.toString(),
-        request.toTokenId
+      const toNativeAmount = floor(
+        denominationToNative(
+          request.toWallet,
+          ccyAmountToExpected,
+          request.toTokenId
+        ),
+        0
       )
+
+      // The deposit is about to become a signed spend, so a forward quote may
+      // not deposit more than the user asked to send. A deposit well below the
+      // request means Xgram did not quote what we asked for.
+      if (
+        isSelling &&
+        (gt(fromNativeAmount, nativeAmount) ||
+          !matchesRequest(fromNativeAmount, nativeAmount))
+      ) {
+        throw new Error(
+          `Xgram deposit ${ccyAmountFrom} does not match requested ${largeDenomAmount}`
+        )
+      }
+
+      // A reverse request names the payout at either rate type, so this covers
+      // float replies too. A different payout means Xgram did not quote what we
+      // asked for, and the deposit amount cannot be trusted either.
+      if (!isSelling && !matchesRequest(toNativeAmount, nativeAmount)) {
+        throw new Error(
+          `Xgram payout ${ccyAmountToExpected} does not match requested ${largeDenomAmount}`
+        )
+      }
 
       const memos: EdgeMemo[] =
-        payinExtraId == null || payinExtraId === ''
+        depositTag == null
           ? []
           : [
               {
                 type: memoType(request.fromWallet.currencyInfo.pluginId),
-                value: payinExtraId
+                value: depositTag
               }
             ]
 
@@ -302,7 +347,7 @@ export function makeXgramPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         spendTargets: [
           {
             nativeAmount: fromNativeAmount,
-            publicAddress: payinAddress
+            publicAddress: depositAddress
           }
         ],
         memos,
@@ -338,8 +383,8 @@ export function makeXgramPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         swapInfo,
         fromNativeAmount,
         expirationDate:
-          validUntil != null
-            ? ensureInFuture(validUntil)
+          expiresAt != null
+            ? ensureInFuture(expiresAt)
             : new Date(Date.now() + 1000 * 60)
       }
     }
@@ -380,30 +425,18 @@ export function makeXgramPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
   return out
 }
 
-interface XgramResponse {
-  id: string
-  fromAmount: string
-  toAmount: string
-  payinExtraId?: string
-  payinAddress: string
-  validUntil?: Date | null
-}
-
 const asXgramLimitError = asObject({
   code: asValue('BELOW_LIMIT', 'ABOVE_LIMIT'),
-  destinationAmountLimit: asString,
-  error: asString,
-  sourceAmountLimit: asString
+  destinationAmountLimit: asOptionalBlank(asNumberString),
+  sourceAmountLimit: asOptionalBlank(asNumberString)
 })
 
 const asXgramRegionError = asObject({
-  code: asValue('REGION_UNSUPPORTED'),
-  message: asString
+  code: asValue('REGION_UNSUPPORTED')
 })
 
 const asXgramCurrencyError = asObject({
-  code: asValue('CURRENCY_UNSUPPORTED'),
-  error: asString
+  code: asValue('CURRENCY_UNSUPPORTED')
 })
 const asXgramError = asObject({
   errors: asArray(
@@ -413,17 +446,24 @@ const asXgramError = asObject({
 const asXgramStringError = asObject({
   error: asString
 })
-const asXgramQuote = asObject({
-  ccyAmountToExpected: asOptional(asNumberString),
-  depositAddress: asString,
-  depositTag: asOptionalBlank(asString),
-  id: asString,
-  result: asValue(true),
-  expiresAt: asOptional(asDate),
-  ccyAmountFrom: asNumberString
+const asXgramAccepted = asObject({
+  result: asValue(true)
 })
-const asXgramQuoteReply = asEither(
-  asXgramQuote,
-  asXgramError,
-  asXgramStringError
-)
+// Rejects a blank amount too, since biggystring reads '' as 0.
+const asPositiveAmount = (raw: unknown): string => {
+  const amount = asNumberString(raw)
+  if (!gt(amount, '0')) {
+    throw new TypeError(`Expected a positive amount, got "${amount}"`)
+  }
+  return amount
+}
+const asXgramQuote = asObject({
+  ccyAmountToExpected: asPositiveAmount,
+  depositAddress: asString,
+  depositTag: asOptionalBlank(asNumberString),
+  id: asString,
+  expiresAt: asOptionalBlank(asDate),
+  ccyAmountFrom: asPositiveAmount
+})
+type XgramQuote = ReturnType<typeof asXgramQuote>
+const asXgramErrorReply = asEither(asXgramError, asXgramStringError)
