@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.64.2 (2026-12-24)
+
 - fixed: (Xgram) Send the deposit amount the order requires on reverse quotes
 - fixed: (Xgram) Report limit, region, and unsupported pair errors without requesting a second order
 
