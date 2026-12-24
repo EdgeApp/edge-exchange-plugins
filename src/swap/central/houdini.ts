@@ -88,7 +88,7 @@ const asInitOptions = asObject({
 // The order status page is on the app host, keyed by a query parameter. The
 // marketing site has no order route.
 const orderUri = 'https://app.houdini.com/order-details?houdiniId='
-const uri = 'https://api-partner.houdiniswap.com/v2/'
+export const HOUDINI_URI = 'https://api-partner.houdiniswap.com/v2/'
 
 // Houdini quotes/exchanges are keyed by an opaque token id, so destination
 // addresses pass straight through. Zcash is the lone exception: Houdini only
@@ -198,7 +198,7 @@ const asHoudiniToken = asObject({
   address: asEither(asNull, asString)
 })
 
-const asHoudiniTokensResponse = asObject({
+export const asHoudiniTokensResponse = asObject({
   tokens: asArray(asMaybe(asHoudiniToken))
 })
 
@@ -218,7 +218,7 @@ const asHoudiniQuote = asObject({
 
 type HoudiniQuote = ReturnType<typeof asHoudiniQuote>
 
-const asHoudiniQuotesResponse = asObject({
+export const asHoudiniQuotesResponse = asObject({
   quotes: asArray(asMaybe(asHoudiniQuote))
 })
 
@@ -252,7 +252,15 @@ interface HoudiniFailure {
    * message would match a substring test on a body that means something else.
    */
   code: string | undefined
-  /** What to report: the API's own reason, or the status and raw body. */
+  /** The keys of the envelope's `fields`, naming what a validation rejected. */
+  fieldKeys: string[]
+  /** True when the body was the error envelope, so `message` is Houdini's. */
+  fromEnvelope: boolean
+  /**
+   * What to report: the API's own reason, or the endpoint and status when the
+   * body is not the envelope. A raw body (an HTML error page from a proxy, a
+   * stack trace) means nothing to the user, so it is never part of this.
+   */
   message: string
 }
 
@@ -260,9 +268,10 @@ interface HoudiniFailure {
  * Reads a failed response body once. The message is the most specific
  * human-readable reason the error envelope carries: field messages win over
  * the top-level one, which is generic exactly when they are present. A body
- * that is not the envelope reports `endpoint`, the status and the raw text.
+ * that is not the envelope reports `endpoint` and the status; callers log
+ * the raw text.
  */
-function readHoudiniFailure(
+export function readHoudiniFailure(
   endpoint: string,
   status: number,
   text: string
@@ -271,7 +280,9 @@ function readHoudiniFailure(
   if (apiError == null) {
     return {
       code: undefined,
-      message: `Houdini ${endpoint} returned ${status}: ${text}`
+      fieldKeys: [],
+      fromEnvelope: false,
+      message: `Houdini ${endpoint} failed (${status})`
     }
   }
 
@@ -283,20 +294,68 @@ function readHoudiniFailure(
     .filter((message, index, messages) => messages.indexOf(message) === index)
   const reason =
     fieldMessages.length > 0 ? fieldMessages.join('; ') : apiError.message
-  return { code: apiError.code, message: `Houdini: ${reason}` }
+  return {
+    code: apiError.code,
+    fieldKeys: Object.keys(apiError.fields ?? {}),
+    fromEnvelope: true,
+    message: `Houdini: ${reason}`
+  }
+}
+
+/** Order rejections about the request itself, which every route repeats. */
+const REQUEST_SCOPED_CODES = [
+  'ADDRESS_TO_IN_DEPOSIT_LOG',
+  'UNABLE_TO_CREATE_REFUND_LEG'
+]
+
+/** Validation fields that name the request rather than the quoted route. */
+const REQUEST_SCOPED_FIELDS = [
+  'addressFrom',
+  'body.addressFrom',
+  'addressTo',
+  'body.addressTo',
+  'refundAddress',
+  'body.refundAddress',
+  'destinationTag',
+  'body.destinationTag'
+]
+
+/**
+ * True when a failed order create would fail the same way on any route, so
+ * trying the next candidate only burns order creates. Rejected credentials,
+ * a rejected payout, source or refund address, and a validation failure that
+ * names only request fields qualify. Every route sends the same source
+ * address, as `addressFrom` on a dex order and `refundAddress` on the rest. A validation failure on the quote id (an
+ * expired quote) or the amount is about the route, and so is a server error.
+ */
+function failsEveryRoute(status: number, failure: HoudiniFailure): boolean {
+  if (status === 401 || status === 402 || status === 403) return true
+  if (failure.code == null) return false
+  if (REQUEST_SCOPED_CODES.includes(failure.code)) return true
+  return (
+    failure.code === 'VALIDATION_ERROR' &&
+    failure.fieldKeys.length > 0 &&
+    failure.fieldKeys.every(key => REQUEST_SCOPED_FIELDS.includes(key))
+  )
 }
 
 /**
- * The 429 envelope, per Houdini's rate-limits-and-tiers doc. `retryAfter` is
- * in seconds and names the earliest moment the window reopens.
+ * The 429 envelope as the live API sends it. `retryAfter` is in seconds and
+ * names the earliest moment the window reopens; `meta` says which budget ran
+ * out, for example `{ limit: 5000, windowType: 'day' }` for the daily quote
+ * budget, whose `retryAfter` can be most of a day.
  */
 const asHoudiniRateLimitError = asMaybe(
   asJSON(
     asObject({
-      type: asValue('RATE_LIMIT_EXCEEDED'),
+      code: asValue('RATE_LIMIT_EXCEEDED'),
       retryAfter: asOptional(asNumber),
-      limit: asOptional(asNumber),
-      windowMs: asOptional(asNumber)
+      meta: asOptional(
+        asObject({
+          limit: asOptional(asNumber),
+          windowType: asOptional(asString)
+        }).withRest
+      )
     }).withRest
   )
 )
@@ -311,10 +370,66 @@ const RATE_LIMIT_MAX_DELAY_MS = 30000
 const RATE_LIMIT_MESSAGE =
   'Houdini: rate limit exceeded, please try again shortly'
 
+/**
+ * A call the API kept rate limiting after its retries, or whose next retry
+ * would outlive the quote it carries. Callers tell it apart by type: it says
+ * nothing about the route, only that the API is not taking calls right now.
+ */
+/** Rate-limit waiting that several calls draw from, in milliseconds. */
+interface RateLimitAllowance {
+  waitMs: number
+}
+
+class HoudiniRateLimitError extends Error {
+  /**
+   * When the API would take the call again, set when the caller gave up only
+   * because that moment came after its own deadline. A caller with a later
+   * deadline can still wait it out.
+   */
+  readonly retryAtMs: number | undefined
+
+  constructor(retryAtMs?: number) {
+    super(RATE_LIMIT_MESSAGE)
+    this.name = 'HoudiniRateLimitError'
+    this.retryAtMs = retryAtMs
+  }
+}
+
+/**
+ * A call that never got an answer: the connection failed, timed out or was
+ * dropped. The underlying error names the request URL, which means nothing
+ * to the user, so it goes to the log and this sentence goes to the screen.
+ */
+class HoudiniUnreachableError extends Error {
+  constructor() {
+    super('Houdini: the request did not complete, please try again')
+    this.name = 'HoudiniUnreachableError'
+  }
+}
+
+/**
+ * How long the pricing calls of one quote (token lookups, then `quotes`) may
+ * spend waiting out rate limits. The GUI stops waiting on a swap provider
+ * after 60s, so a rate limit that outlasts this budget is reported as one
+ * while the user is still looking. A max quote's sizing pass and its real
+ * quote share one budget, since the GUI's 60s covers both.
+ */
+const QUOTE_REQUEST_BUDGET_MS = 45000
+
 // Attempts at `dex/confirmTx`, which runs after the transaction is out. The
 // wait grows by one base delay per attempt (1s, then 2s).
 const DEX_CONFIRM_MAX_ATTEMPTS = 3
 const DEX_CONFIRM_RETRY_DELAY_MS = 1000
+
+// How long all `dex/confirmTx` attempts together may spend waiting out rate
+// limits. The report is the only link between the broadcast and the order, so
+// a per-minute window (`retryAfter` near 60s) is waited out. Only the waits
+// count, not requests or retry pauses, so that first window fits however long
+// earlier attempts took. It runs inside `approve` after the funds have left,
+// so a 429 whose window lasts an hour or a day fails the report (and lands in
+// the log for support) rather than holding the send open for that window, and
+// a waited window followed by a 5xx does not buy the next attempt a fresh one.
+export const DEX_CONFIRM_RATE_LIMIT_WAIT_MS = 75000
 
 // How long a dex report waits on autobot before confirming directly.
 const AUTOBOT_REPORT_TIMEOUT_MS = 10000
@@ -507,48 +622,66 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
 
   /**
    * Every call to the partner API. Retries a rate-limited call behind the
-   * window the API reports, and turns an exhausted retry budget into an error
-   * that names the rate limit. Any other status is handed back untouched for
+   * window the API reports, and turns an exhausted retry budget into a
+   * `HoudiniRateLimitError`. A call that gets no answer at all becomes a
+   * `HoudiniUnreachableError`. Any other status is handed back untouched for
    * the caller to interpret.
    *
-   * `validUntilMs` is the moment the thing being sent goes stale (a quote id
-   * expires about 60s after it is issued). Waiting out a window that outlives
-   * it retries something the API will reject anyway, so the call fails as a
-   * rate limit right away rather than hanging the user for the full window and
-   * then reporting an expired quote.
+   * `validUntilMs` is the moment waiting stops being useful: when the quote id
+   * being sent expires (about 60s after it is issued), or when the user stops
+   * waiting on a pricing call. Waiting out a window that outlives it gains
+   * nothing, so the call fails as a rate limit right away rather than hanging
+   * the user for the full window.
+   *
+   * `allowance` is rate-limit waiting shared by several calls, for a caller
+   * whose calls together must not wait longer than one budget. Each wait is
+   * taken out of it, and a window longer than what is left fails the same way
+   * as one past `validUntilMs`.
    */
   async function fetchHoudini(
     path: string,
     init: { method?: string; body?: string } = {},
-    validUntilMs?: number
+    validUntilMs?: number,
+    allowance?: RateLimitAllowance
   ): Promise<EdgeFetchResponse> {
     for (let attempt = 0; ; ++attempt) {
-      const response = await fetchCors(uri + path, {
-        ...init,
-        headers,
-        corsBypass
-      })
+      let response: EdgeFetchResponse
+      try {
+        response = await fetchCors(HOUDINI_URI + path, {
+          ...init,
+          headers,
+          corsBypass
+        })
+      } catch (error: unknown) {
+        log.warn(`Houdini ${path} request failed:`, String(error))
+        throw new HoudiniUnreachableError()
+      }
       if (response.status !== 429) return response
 
       const text = await response.text()
       const rateLimit = asHoudiniRateLimitError(text)
       if (attempt >= RATE_LIMIT_MAX_RETRIES) {
-        throw new Error(RATE_LIMIT_MESSAGE)
+        throw new HoudiniRateLimitError()
       }
 
       const delayMs = rateLimitDelayMs(attempt, rateLimit?.retryAfter)
-      if (validUntilMs != null && Date.now() + delayMs >= validUntilMs) {
+      const retryAtMs = Date.now() + delayMs
+      const pastDeadline = validUntilMs != null && retryAtMs >= validUntilMs
+      const pastAllowance = allowance != null && delayMs > allowance.waitMs
+      if (pastDeadline || pastAllowance) {
         log.warn(
-          `Houdini rate limited for ${delayMs}ms, longer than this quote lives`
+          `Houdini rate limited for ${delayMs}ms, past the point of waiting`
         )
-        throw new Error(RATE_LIMIT_MESSAGE)
+        throw new HoudiniRateLimitError(retryAtMs)
       }
       log.warn(
-        `Houdini rate limited (${
-          rateLimit?.limit ?? '?'
-        }/window), retrying in ${delayMs}ms`
+        `Houdini rate limited (${rateLimit?.meta?.limit ?? '?'}/${
+          rateLimit?.meta?.windowType ?? 'window'
+        }), retrying in ${delayMs}ms`
       )
+      const waitStartMs = Date.now()
       await snooze(delayMs)
+      if (allowance != null) allowance.waitMs -= Date.now() - waitStartMs
     }
   }
 
@@ -576,23 +709,48 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     lookup: Promise<string | undefined>
     expires: number
   }
+
+  /**
+   * True when a shared lookup gave up on a rate limit only because the quote
+   * that started it ran out of time, and this quote's own deadline outlasts
+   * the window. That quote's budget is not this one's to inherit.
+   */
+  const canOutwaitSharedLookup = (
+    error: unknown,
+    deadlineMs: number
+  ): boolean =>
+    error instanceof HoudiniRateLimitError &&
+    error.retryAtMs != null &&
+    error.retryAtMs < deadlineMs
   const tokenIdCache = new Map<string, TokenIdCacheEntry>()
 
   async function resolveTokenId(
     chain: string,
-    contractAddress: string | undefined
+    contractAddress: string | undefined,
+    deadlineMs: number
   ): Promise<string | undefined> {
     const addressKey = contractAddress?.toLowerCase() ?? 'native'
     const cacheKey = `${chain}:${addressKey}`
-    const cached = tokenIdCache.get(cacheKey)
-    if (cached != null && cached.expires > Date.now())
-      return await cached.lookup
+    for (;;) {
+      const cached = tokenIdCache.get(cacheKey)
+      if (cached == null || cached.expires <= Date.now()) break
+      try {
+        return await cached.lookup
+      } catch (error: unknown) {
+        if (!canOutwaitSharedLookup(error, deadlineMs)) throw error
+        // The failed lookup has already evicted itself. Another quote that
+        // was waiting on it may have started the replacement first, so the
+        // loop joins that one, and only an empty slot makes this quote's own
+        // call under its own deadline.
+        if (tokenIdCache.get(cacheKey) === cached) break
+      }
+    }
 
     // The IN-FLIGHT promise is what gets cached, not its result. A quote
     // resolves both legs with `Promise.all`, so a same-asset quote asks the
     // same question twice at once; caching only on completion lets both miss
     // and spend two calls on one answer.
-    const lookup = fetchTokenId(chain, contractAddress, addressKey)
+    const lookup = fetchTokenId(chain, contractAddress, addressKey, deadlineMs)
     const entry: TokenIdCacheEntry = {
       lookup,
       expires: Date.now() + TOKEN_ID_CACHE_TTL_MS
@@ -611,7 +769,8 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
   async function fetchTokenId(
     chain: string,
     contractAddress: string | undefined,
-    addressKey: string
+    addressKey: string,
+    deadlineMs: number
   ): Promise<string | undefined> {
     // The lowercased key goes on the wire, not Edge's own spelling. EVM token
     // metadata carries checksummed (mixed-case) contract addresses, and a
@@ -623,16 +782,23 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       contractAddress != null
         ? `tokens?chain=${chain}&address=${addressKey}&pageSize=100`
         : `tokens?chain=${chain}&mainnet=true&pageSize=100`
-    const response = await fetchHoudini(query)
+    const response = await fetchHoudini(query, {}, deadlineMs)
     if (!response.ok) {
       // Nothing is cached, and nothing is RETURNED either. Returning a miss
       // here would be indistinguishable from the provider answering "no such
       // token", so a bad minute at the API would read to the user as a pair
       // Houdini cannot route. Throwing names the real cause, the same way the
       // quote path surfaces its own failures.
+      // The status rides along because a lookup failure reads like a missing
+      // token without it.
       const text = await response.text()
-      log.warn('Houdini tokens lookup error:', text)
-      throw new Error(`Houdini tokens returned ${response.status}: ${text}`)
+      log.warn(`Houdini tokens lookup error (${response.status}):`, text)
+      const failure = readHoudiniFailure('tokens', response.status, text)
+      throw new Error(
+        failure.fromEnvelope
+          ? `${failure.message} (${response.status})`
+          : failure.message
+      )
     }
     const { tokens } = cleanResponse(
       asHoudiniTokensResponse,
@@ -668,20 +834,23 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
    * which is the pair a manual report needs.
    */
   async function confirmDexTx(id: string, txHash: string): Promise<void> {
+    const allowance = { waitMs: DEX_CONFIRM_RATE_LIMIT_WAIT_MS }
     for (let attempt = 1; attempt <= DEX_CONFIRM_MAX_ATTEMPTS; ++attempt) {
       let failure: string
       let retryable: boolean
       try {
-        const response = await fetchHoudini('dex/confirmTx', {
-          method: 'POST',
-          body: JSON.stringify({ id, txHash })
-        })
+        const response = await fetchHoudini(
+          'dex/confirmTx',
+          { method: 'POST', body: JSON.stringify({ id, txHash }) },
+          undefined,
+          allowance
+        )
         if (response.ok) return
         failure = `${response.status} ${await response.text()}`
         retryable = response.status >= 500
       } catch (error: unknown) {
         failure = String(error)
-        retryable = !failure.includes(RATE_LIMIT_MESSAGE)
+        retryable = !(error instanceof HoudiniRateLimitError)
       }
       log.warn(
         `Houdini dex/confirmTx failed for order ${id}, tx ${txHash} (attempt ${attempt} of ${DEX_CONFIRM_MAX_ATTEMPTS}): ${failure}`
@@ -727,7 +896,8 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
 
   const fetchSwapQuoteInner = async (
     request: EdgeSwapRequestPlugin,
-    probeOnly: boolean = false
+    probeOnly: boolean,
+    pricingDeadlineMs: number
   ): Promise<HoudiniOrder> => {
     const { fromWallet, toWallet, quoteFor, nativeAmount } = request
 
@@ -762,8 +932,8 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       toAddress,
       toMemos
     ] = await Promise.all([
-      resolveTokenId(fromMainnet, fromContractAddress),
-      resolveTokenId(toMainnet, toContractAddress),
+      resolveTokenId(fromMainnet, fromContractAddress, pricingDeadlineMs),
+      resolveTokenId(toMainnet, toContractAddress, pricingDeadlineMs),
       getAddress(fromWallet, addressTypeMap[fromWallet.currencyInfo.pluginId]),
       getPayoutAddress(toWallet, isSyntheticDestination),
       getDestinationMemos(toWallet)
@@ -791,15 +961,19 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     // amount (`amountType=receive`) is only offered on fixed-rate quotes.
     const quoteResponse = await fetchHoudini(
       `quotes?amount=${exchangeAmount}&from=${fromTokenId}&to=${toTokenId}` +
-        (reverseQuote ? '&amountType=receive&fixed=true' : '')
+        (reverseQuote ? '&amountType=receive&fixed=true' : ''),
+      {},
+      pricingDeadlineMs
     )
     if (!quoteResponse.ok) {
       // Surface the API's own human-readable message when it carries one
       // (e.g. "Amount is too low, minimum is 25 USD") instead of raw JSON:
+      const text = await quoteResponse.text()
+      log.warn(`Houdini quotes error (${quoteResponse.status}):`, text)
       const { message } = readHoudiniFailure(
         'quotes',
         quoteResponse.status,
-        await quoteResponse.text()
+        text
       )
       throw new Error(message)
     }
@@ -857,11 +1031,11 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     // standard is the only thing on offer down to 10 USD. Private stays
     // preferred wherever the API offers it.
     //
-    // Houdini prices exact-out on fixed-rate quotes alone, which its private
-    // routing does not serve, so a private request priced by the receive side
-    // finds nothing and declines. That is the honest answer: the caller can
-    // re-price by the send side and keep its privacy, which is what the send
-    // scene's fixed-to fallback does.
+    // Houdini prices exact-out on fixed-rate quotes alone, and lists private
+    // routes for them only at some amounts, so a private request priced by the
+    // receive side can find nothing and decline. That is the honest answer:
+    // the caller can re-price by the send side and keep its privacy, which is
+    // what the swap and send scenes' fixed-to fallbacks do.
     const privateOnly = request.privacy === 'required'
 
     // A dex route is an on-chain contract call that the user's own wallet
@@ -1022,12 +1196,67 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     // Create the exchange. Assets and amounts ride on the quote; only the
     // destination (and optional refund) addresses go on the order, plus the
     // destination memo (e.g. an XRP destination tag) when one was provided.
-    // A fixed-rate route's static deposit address can be held by another live
-    // order (HTTP 409 STATIC_DEPOSIT_IN_USE); fall through to the next-best
-    // in-range route when that happens.
+    // Creating an order fails per route: a fixed-rate route's static deposit
+    // address can be held by another live order (409 STATIC_DEPOSIT_IN_USE),
+    // and Houdini intermittently cannot price one route (503
+    // PRICE_QUOTES_NOT_RETRIEVED) while the next creates fine. A failed create
+    // therefore falls through to the next-best in-range route, except a
+    // rejection every route would repeat (`failsEveryRoute`), which reports at
+    // once, and a spent rate limit, which every route shares.
     const destinationTag = toMemos.length > 0 ? toMemos[0].value : undefined
     let order: ReturnType<typeof asHoudiniOrder> | undefined
-    let lastError = ''
+    // What to report when no candidate yields an order. A reason Houdini
+    // stated outranks one this plugin wrote (a dropped request, an unsignable
+    // dex route, the status line for a reply that was not Houdini's envelope),
+    // whichever candidate failed last:
+    let lastError: { message: string; fromHoudini: boolean } | undefined
+    const noteFailure = (message: string, fromHoudini: boolean): void => {
+      if (fromHoudini || lastError == null || !lastError.fromHoudini) {
+        lastError = { message, fromHoudini }
+      }
+    }
+    /**
+     * Sends an order create, or reports why the loop should stop: a spent rate
+     * limit throws the reason an earlier candidate failed for, if one did,
+     * since that says more than the rate limit. A dropped request yields
+     * `undefined` so the next candidate gets its turn.
+     */
+    const postOrder = async (
+      body: object,
+      candidate: HoudiniQuote
+    ): Promise<EdgeFetchResponse | undefined> => {
+      try {
+        return await fetchHoudini(
+          'exchanges',
+          { method: 'POST', body: JSON.stringify(body) },
+          quoteValidUntilMs(candidate)
+        )
+      } catch (error: unknown) {
+        if (error instanceof HoudiniUnreachableError) {
+          noteFailure(error.message, false)
+          return undefined
+        }
+        if (error instanceof HoudiniRateLimitError && lastError != null) {
+          throw new Error(lastError.message)
+        }
+        throw error
+      }
+    }
+    /**
+     * Reads a failed order create, throwing when no other route would fare
+     * better and noting the reason otherwise.
+     */
+    const readOrderFailure = async (
+      response: EdgeFetchResponse
+    ): Promise<void> => {
+      const text = await response.text()
+      log.warn(`Houdini exchange error (${response.status}):`, text)
+      const failure = readHoudiniFailure('exchange', response.status, text)
+      if (failsEveryRoute(response.status, failure)) {
+        throw new Error(failure.message)
+      }
+      noteFailure(failure.message, failure.fromEnvelope)
+    }
     // The route the order was created on, for the trust boundary below: on a
     // reverse quote its published from-side ceiling is the only local bound
     // the deposit amount has.
@@ -1070,37 +1299,27 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         if (dexOrder != null) return makeDexSwapOrder(dexOrder, candidate)
         continue
       }
-      const orderBody = {
-        addressTo: orderAddress,
-        quoteId: candidate.quoteId,
-        refundAddress: fromAddress,
-        ...(destinationTag == null ? {} : { destinationTag })
-      }
-      const orderResponse = await fetchHoudini(
-        'exchanges',
-        { method: 'POST', body: JSON.stringify(orderBody) },
-        quoteValidUntilMs(candidate)
+      const orderResponse = await postOrder(
+        {
+          addressTo: orderAddress,
+          quoteId: candidate.quoteId,
+          refundAddress: fromAddress,
+          ...(destinationTag == null ? {} : { destinationTag })
+        },
+        candidate
       )
+      if (orderResponse == null) continue
       if (orderResponse.ok) {
         order = cleanResponse(asHoudiniOrder, await orderResponse.json())
         usedQuote = candidate
         break
       }
-      const failure = readHoudiniFailure(
-        'exchange',
-        orderResponse.status,
-        await orderResponse.text()
-      )
-      lastError = failure.message
-      if (
-        orderResponse.status !== 409 ||
-        failure.code !== 'STATIC_DEPOSIT_IN_USE'
-      ) {
-        throw new Error(lastError)
-      }
+      await readOrderFailure(orderResponse)
     }
     if (order == null) {
-      throw new Error(lastError)
+      throw new Error(
+        lastError?.message ?? 'Houdini: no route created an order'
+      )
     }
     return makeHoudiniOrder(order)
 
@@ -1111,12 +1330,22 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       // Both amounts round DOWN: the deposit so it never exceeds what the user
       // asked to send, and the receive amount so the figure shown is never
       // larger than what actually arrives.
-      const fromNativeAmount = floatToNativeAmount(
-        fromWallet,
-        order.inAmount,
-        request.fromTokenId,
-        'down'
-      )
+      //
+      // Houdini echoes amounts as doubles, and a wei-precise send amount (a
+      // max swap's balance less fees) does not survive the trip: about a third
+      // of 18-decimal amounts read back a wei or more HIGH, which the bound
+      // below would refuse. An echo of the very double this request sent is
+      // the requested amount, so it spends exactly that.
+      const echoesRequest =
+        request.quoteFor === 'from' && order.inAmount === Number(exchangeAmount)
+      const fromNativeAmount = echoesRequest
+        ? request.nativeAmount
+        : floatToNativeAmount(
+            fromWallet,
+            order.inAmount,
+            request.fromTokenId,
+            'down'
+          )
       const toNativeAmount = floatToNativeAmount(
         toWallet,
         order.outAmount,
@@ -1236,34 +1465,28 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
 
     /**
      * Creates the order behind a dex route and returns it when this plugin can
-     * execute it: an on-chain call with a target, calldata and a value. A route
-     * Houdini would broadcast itself, or one missing any of those, sets
-     * `lastError` and yields nothing, so the next candidate gets its turn.
+     * execute it: an on-chain call with a target, calldata and a value. A
+     * failed create follows the same rule as any other route. A route Houdini
+     * would broadcast itself, or one missing any of those, notes why and
+     * yields nothing, so the next candidate gets its turn.
      */
     async function createDexOrder(
       candidate: HoudiniQuote
     ): Promise<ReturnType<typeof asHoudiniDexOrder> | undefined> {
-      const orderResponse = await fetchHoudini(
-        'exchanges',
+      const orderResponse = await postOrder(
         {
-          method: 'POST',
-          body: JSON.stringify({
-            addressFrom: fromAddress,
-            addressTo: orderAddress,
-            quoteId: candidate.quoteId,
-            signatures: [],
-            ...(destinationTag == null ? {} : { destinationTag })
-          })
+          addressFrom: fromAddress,
+          addressTo: orderAddress,
+          quoteId: candidate.quoteId,
+          signatures: [],
+          ...(destinationTag == null ? {} : { destinationTag })
         },
-        quoteValidUntilMs(candidate)
+        candidate
       )
+      if (orderResponse == null) return undefined
       if (!orderResponse.ok) {
-        const { message } = readHoudiniFailure(
-          'exchange',
-          orderResponse.status,
-          await orderResponse.text()
-        )
-        throw new Error(message)
+        await readOrderFailure(orderResponse)
+        return undefined
       }
       const dexOrder = cleanResponse(
         asHoudiniDexOrder,
@@ -1271,7 +1494,7 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       )
       const { offChain = false, to, data, value } = dexOrder.metadata
       if (offChain || to == null || data == null || value == null) {
-        lastError = 'Houdini: this route needs a step Edge cannot sign'
+        noteFailure('Houdini: this route needs a step Edge cannot sign', false)
         return undefined
       }
       return dexOrder
@@ -1392,14 +1615,21 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         swapInfo
       )
 
-      // The probe flag rides the extra argument `getMaxSwappable` forwards, so
-      // only the max-sizing pass skips creating an exchange.
+      // The probe flag rides the extra arguments `getMaxSwappable` forwards, so
+      // only the max-sizing pass skips creating an exchange. The deadline rides
+      // along too, so the sizing pass and the real quote share one budget.
+      const pricingDeadlineMs = Date.now() + QUOTE_REQUEST_BUDGET_MS
       const newRequest = await getMaxSwappable(
         fetchSwapQuoteInner,
         request,
-        true
+        true,
+        pricingDeadlineMs
       )
-      const swapOrder = await fetchSwapQuoteInner(newRequest)
+      const swapOrder = await fetchSwapQuoteInner(
+        newRequest,
+        false,
+        pricingDeadlineMs
+      )
       const quote = await makeSwapPluginQuote(swapOrder)
       const { dexOrderId } = swapOrder
       if (dexOrderId == null) return quote
