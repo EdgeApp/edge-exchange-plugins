@@ -8,8 +8,10 @@ import {
   asUnknown
 } from 'cleaners'
 import {
+  asMaybeSwapBelowLimitError,
   EdgeCorePluginOptions,
   EdgeCurrencyConfig,
+  EdgeCurrencyWallet,
   EdgeSpendInfo,
   EdgeSwapInfo,
   EdgeSwapPlugin,
@@ -32,7 +34,8 @@ import {
   makeSwapPluginQuote,
   mapToStringMap,
   NATIVE_ERC20_INTERFACES,
-  SwapOrder
+  SwapOrder,
+  SYNTHETIC_WALLET_ID_PREFIX
 } from '../../util/swapHelpers'
 import {
   convertRequest,
@@ -265,6 +268,8 @@ const asToken = asObject({
 })
 
 const asAction = asObject({
+  fromChainId: asNumber,
+  toChainId: asNumber,
   fromToken: asToken,
   toToken: asToken
 })
@@ -301,22 +306,235 @@ const asTransactionRequestSui = asObject({
   data: asString
 })
 
-const asIncludedStep = asObject({
-  toolDetails: asObject({
-    name: asString
-  })
+const asStepToken = asObject({
+  address: asString,
+  symbol: asString,
+  /** Shared by one asset's copies on every chain, such as USDC; absent on some tokens */
+  coinKey: asOptional(asString)
 })
 
-const asV1Quote = asObject({
+const asIncludedStep = asObject({
+  /** 'swap' on one chain, 'cross' between chains, or 'protocol' (fees, wrapping) */
+  type: asString,
+  /** LI.FI's key for the bridge or DEX, such as 'across' */
+  tool: asString,
+  toolDetails: asObject({
+    name: asString
+  }),
+  action: asObject({
+    fromChainId: asNumber,
+    toChainId: asNumber,
+    fromToken: asStepToken,
+    toToken: asStepToken
+  })
+})
+export type LifiStep = ReturnType<typeof asIncludedStep>
+
+export const asV1Quote = asObject({
   id: asString,
   type: asString,
   estimate: asEstimate,
-  includedSteps: asArray(asIncludedStep),
+  // Cleaned apart, so a step LI.FI changes refuses only the route check:
+  includedSteps: asArray(asUnknown),
   action: asAction,
   transactionRequest: asUnknown
 })
+export const asIncludedSteps = asArray(asIncludedStep)
+
+/**
+ * Bridges that fill the destination from their own liquidity, so the user
+ * receives the requested asset even when it differs from the one sent.
+ * Any other bridge has to deliver the asset it was given.
+ */
+const SOLVER_BRIDGES = new Set([
+  'chainflip',
+  'gasZipBridge',
+  'layerswap',
+  'lifiIntents',
+  'mayan',
+  'mayanFastMCTP',
+  'mayanMCTP',
+  'mayanWH',
+  'near',
+  'relaydepository'
+])
+
+/** The token a route leaves the user holding when its destination swap fails */
+export interface LifiFallback {
+  tokenId: EdgeTokenId
+  currencyCode: string
+  chainName: string
+}
+
+export type LifiRouteCheck =
+  | { ok: true; fallback?: LifiFallback }
+  | {
+      ok: false
+      /** The bridge to deny on a retry, when another bridge might do */
+      bridge?: string
+      reason: string
+    }
+
+type LifiDestination = Pick<
+  EdgeCurrencyWallet,
+  | 'currencyConfig'
+  | 'currencyInfo'
+  | 'detectedTokenIds'
+  | 'enabledTokenIds'
+  | 'id'
+>
+
+/** WETH and ETH are one asset to a bridge that wraps or unwraps on arrival */
+const normalizeCoinKey = (coinKey: string | undefined): string | undefined =>
+  coinKey === 'WETH' ? 'ETH' : coinKey
+
+/** EVM-style hex addresses compare without case; base58 ones with it */
+const normalizeAddress = (address: string): string =>
+  address.startsWith('0x') ? address.toLowerCase() : address
+
+/**
+ * Finds the wallet asset at a LI.FI address, and whether Edge would show it
+ * to the user on arrival without the user enabling it.
+ */
+const findFallback = (
+  toWallet: LifiDestination,
+  address: string
+): { fallback: LifiFallback; shown: boolean } | undefined => {
+  const { currencyConfig, currencyInfo } = toWallet
+  const { chainDisplayName } = currencyInfo
+  const target = normalizeAddress(address)
+
+  const native = getLifiAsset(currencyConfig, null)
+  if (native != null && normalizeAddress(native.address) === target) {
+    return {
+      fallback: {
+        tokenId: null,
+        currencyCode: currencyInfo.currencyCode,
+        chainName: chainDisplayName
+      },
+      shown: true
+    }
+  }
+
+  for (const tokenId of Object.keys(currencyConfig.allTokens)) {
+    const asset = getLifiAsset(currencyConfig, tokenId)
+    if (asset == null || normalizeAddress(asset.address) !== target) continue
+
+    // The engine reports a detected token, and the core enables it, only
+    // once: a token detected earlier and then disabled stays hidden.
+    const detected = toWallet.detectedTokenIds ?? []
+    const enabled = toWallet.enabledTokenIds ?? []
+    const shown =
+      currencyInfo.hasTokenDetection === true &&
+      !toWallet.id.startsWith(SYNTHETIC_WALLET_ID_PREFIX) &&
+      !(detected.includes(tokenId) && !enabled.includes(tokenId))
+    return {
+      fallback: {
+        tokenId,
+        currencyCode: currencyConfig.allTokens[tokenId].currencyCode,
+        chainName: chainDisplayName
+      },
+      shown
+    }
+  }
+}
+
+/**
+ * Decides whether a cross-chain route is safe to offer. When a swap on the
+ * destination chain fails, LI.FI pays out whatever its bridge delivered, so
+ * the route must bridge the asset it was given (or use a solver that fills
+ * the request itself), and the bridged token must be one Edge shows the user
+ * without being asked.
+ */
+export const checkLifiRoute = (
+  quote: {
+    action: { fromChainId: number; toChainId: number }
+    includedSteps: LifiStep[]
+  },
+  toWallet: LifiDestination
+): LifiRouteCheck => {
+  const { action } = quote
+  const steps = quote.includedSteps.filter(
+    step => step.tool !== 'feeCollection'
+  )
+  const crossIndex = steps.findIndex(step => step.type === 'cross')
+  if (crossIndex < 0) {
+    if (action.fromChainId === action.toChainId) return { ok: true }
+    return { ok: false, reason: 'cross-chain route with no bridge step' }
+  }
+
+  const cross = steps[crossIndex]
+  const bridge = cross.tool
+  if (steps.filter(step => step.type === 'cross').length > 1) {
+    return { ok: false, bridge, reason: `${bridge}: more than one bridge` }
+  }
+  if (cross.action.toChainId !== action.toChainId) {
+    return { ok: false, bridge, reason: `${bridge}: bridges to another chain` }
+  }
+
+  const fromKey = normalizeCoinKey(cross.action.fromToken.coinKey)
+  const toKey = normalizeCoinKey(cross.action.toToken.coinKey)
+  if (!SOLVER_BRIDGES.has(bridge) && (fromKey == null || fromKey !== toKey)) {
+    return {
+      ok: false,
+      bridge,
+      reason: `${bridge}: bridges ${cross.action.fromToken.symbol} into ${cross.action.toToken.symbol}`
+    }
+  }
+
+  // A bridge with nothing after it delivers the requested asset:
+  if (crossIndex === steps.length - 1) return { ok: true }
+
+  const { address, symbol } = cross.action.toToken
+  const found = findFallback(toWallet, address)
+  if (found == null) {
+    return {
+      ok: false,
+      bridge,
+      reason: `${bridge}: falls back to ${symbol}, which the wallet does not list`
+    }
+  }
+  if (!found.shown) {
+    return {
+      ok: false,
+      bridge,
+      reason: `${bridge}: falls back to ${symbol}, which the wallet would not show`
+    }
+  }
+  return { ok: true, fallback: found.fallback }
+}
+
+/**
+ * Names each step of a route, such as
+ * `Route: USDC (Base) → [Polymer (Fast)] → USDC (Ethereum)`,
+ * or returns undefined for a route with no steps to name.
+ */
+export const formatLifiRoute = (
+  includedSteps: LifiStep[],
+  chainNames: { [chainId: number]: string }
+): string | undefined => {
+  const steps = includedSteps.filter(step => step.tool !== 'feeCollection')
+  if (steps.length === 0) return
+  const chainName = (chainId: number): string =>
+    chainNames[chainId] ?? `chain ${chainId}`
+
+  const { fromChainId, fromToken } = steps[0].action
+  let route = `Route: ${fromToken.symbol} (${chainName(fromChainId)})`
+  for (const { action, toolDetails } of steps) {
+    route += ` → [${toolDetails.name}] → ${action.toToken.symbol} (${chainName(
+      action.toChainId
+    )})`
+  }
+  return route
+}
 
 type ExchangeInfo = ReturnType<typeof asExchangeInfo>
+
+/** Shared by the quotes of one `fetchSwapQuote` call */
+interface LifiQuoteState {
+  /** A bridge the route check refused, denied on every later quote */
+  denyBridges?: string
+}
 
 let exchangeInfo: ExchangeInfo | undefined
 let exchangeInfoLastUpdate: number = 0
@@ -334,10 +552,14 @@ export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
    * `maxProbe` skips the plugin's own balance check on a pulled native asset:
    * the probe quotes the whole balance to learn the fees a max swap leaves
    * room for. The quote the user gets is checked like any other.
+   *
+   * `state` carries a bridge the route check denied from a max probe to the
+   * final quote, which then counts as that check's one retry.
    */
   const fetchSwapQuoteInner = async (
     request: EdgeSwapRequestPlugin,
-    maxProbe: boolean = false
+    maxProbe: boolean = false,
+    state: LifiQuoteState = {}
   ): Promise<SwapOrder> => {
     const {
       fromTokenId,
@@ -422,7 +644,7 @@ export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
 
     const lifiFromAmount = toLifiAmount(nativeAmount, from)
 
-    const params = makeQueryParams({
+    const queryParams = {
       fromChain: fromMainnetCode,
       toChain: toMainnetCode,
       fromToken: from.address,
@@ -437,39 +659,94 @@ export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       // sandwich bot can extract. `makeQueryParams` emits a valueless key for
       // undefined, so the param has to be left out rather than passed empty.
       ...(slippage != null ? { slippage } : {})
-    })
-    // Get current pool
-    const [quoteResponse] = await Promise.all([
-      fetchWaterfall(fetchCors, lifiServers, `v1/quote?${params}`, {
-        headers
-      })
-    ])
-
-    if (!quoteResponse.ok) {
-      const responseText = await quoteResponse.text()
-
-      if (responseText.includes('AMOUNT_TOO_LOW'))
-        throw new SwapBelowLimitError(swapInfo, undefined, 'from')
-
-      throw new Error(`Lifi could not fetch v1/quote: ${responseText}`)
     }
 
-    const quoteJson = await quoteResponse.json()
+    const fetchRoute = async (
+      denyBridges: string | undefined
+    ): Promise<{
+      quote: ReturnType<typeof asV1Quote>
+      steps: LifiStep[]
+      check: LifiRouteCheck
+    }> => {
+      const params = makeQueryParams({
+        ...queryParams,
+        ...(denyBridges != null ? { denyBridges } : {})
+      })
+      const quoteResponse = await fetchWaterfall(
+        fetchCors,
+        lifiServers,
+        `v1/quote?${params}`,
+        { headers }
+      )
 
-    const quote = asV1Quote(quoteJson)
+      if (!quoteResponse.ok) {
+        const responseText = await quoteResponse.text()
+
+        if (responseText.includes('AMOUNT_TOO_LOW'))
+          throw new SwapBelowLimitError(swapInfo, undefined, 'from')
+
+        throw new Error(`Lifi could not fetch v1/quote: ${responseText}`)
+      }
+
+      const quote = asV1Quote(await quoteResponse.json())
+      checkLifiToken(quote.action.fromToken, from, request)
+      checkLifiToken(quote.action.toToken, to, request)
+      checkQuotedAmount(quote.estimate.fromAmount, lifiFromAmount)
+
+      let steps: LifiStep[]
+      try {
+        steps = asIncludedSteps(quote.includedSteps)
+      } catch (e: unknown) {
+        log.warn(`LI.FI route has steps it cannot read: ${String(e)}`)
+        throw new SwapCurrencyError(swapInfo, request)
+      }
+      const check = checkLifiRoute(
+        { action: quote.action, includedSteps: steps },
+        toWallet
+      )
+      return { quote, steps, check }
+    }
+
+    let route = await fetchRoute(state.denyBridges)
+    if (!route.check.ok) {
+      const { bridge, reason } = route.check
+      log.warn(`LI.FI route refused: ${reason}`)
+      if (bridge == null || state.denyBridges != null) {
+        throw new SwapCurrencyError(swapInfo, request)
+      }
+
+      // One retry without the refused bridge. A minimum on the retry stays
+      // a limit error, since a larger amount can reach the safe route:
+      state.denyBridges = bridge
+      try {
+        route = await fetchRoute(bridge)
+      } catch (e: unknown) {
+        log.warn(`LI.FI retry without ${bridge} failed: ${String(e)}`)
+        if (asMaybeSwapBelowLimitError(e) != null) throw e
+        throw new SwapCurrencyError(swapInfo, request)
+      }
+      if (!route.check.ok) {
+        log.warn(`LI.FI route refused: ${route.check.reason}`)
+        throw new SwapCurrencyError(swapInfo, request)
+      }
+    }
+
+    const { check, quote, steps } = route
     const {
       action,
       estimate,
-      includedSteps,
       transactionRequest: transactionRequestRaw
     } = quote
-    checkLifiToken(action.fromToken, from, request)
-    checkLifiToken(action.toToken, to, request)
-    checkQuotedAmount(estimate.fromAmount, lifiFromAmount)
 
-    const providers = includedSteps.map(s => s.toolDetails.name)
-    const providersStr = providers.join(' -> ')
-    const metadataNotes = `DEX Providers: ${providersStr}`
+    const routeNote = formatLifiRoute(steps, {
+      [action.fromChainId]: fromWallet.currencyInfo.chainDisplayName,
+      [action.toChainId]: toWallet.currencyInfo.chainDisplayName
+    })
+    const fallback = check.ok ? check.fallback : undefined
+    const metadataNotes =
+      routeNote == null || fallback == null
+        ? routeNote
+        : `${routeNote}\nIf the swap on ${fallback.chainName} fails, you receive ${fallback.currencyCode} on ${fallback.chainName}.`
     const { approvalAddress } = estimate
     // Everything below is in wallet units. `estimate.fromAmount` stays in
     // LI.FI's units for the approval, which the token contract reads.
@@ -678,6 +955,7 @@ export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
 
     async fetchSwapQuote(req: EdgeSwapRequest): Promise<EdgeSwapQuote> {
       const request = convertRequest(req)
+      const state: LifiQuoteState = {}
 
       let newRequest = request
       if (request.quoteFor === 'max') {
@@ -690,10 +968,15 @@ export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
             quoteFor: 'from'
           }
         } else {
-          newRequest = await getMaxSwappable(fetchSwapQuoteInner, request, true)
+          newRequest = await getMaxSwappable(
+            fetchSwapQuoteInner,
+            request,
+            true,
+            state
+          )
         }
       }
-      const swapOrder = await fetchSwapQuoteInner(newRequest)
+      const swapOrder = await fetchSwapQuoteInner(newRequest, false, state)
       return await makeSwapPluginQuote(swapOrder)
     }
   }

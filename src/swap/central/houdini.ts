@@ -45,7 +45,8 @@ import {
   InvalidTokenIds,
   makeSwapPluginQuote,
   mapToRecord,
-  SwapOrder
+  SwapOrder,
+  SYNTHETIC_WALLET_ID_PREFIX
 } from '../../util/swapHelpers'
 import {
   convertRequest,
@@ -124,16 +125,6 @@ function getZcashOrderAddress(address: string): string {
   }
   return transparent
 }
-
-/**
- * A swap-to-address destination arrives as a core-built synthetic wallet whose
- * id carries this prefix. Synthetic wallets hold the caller's destination
- * addresses (already validated by the caller), first entry being the caller's
- * preferred payout address, and they may expose destination memos through a
- * `getMemos` method. A chain that needs a specific address type takes it from
- * the list instead (see `getPayoutAddress`).
- */
-const SYNTHETIC_WALLET_ID_PREFIX = 'synthetic://'
 
 /**
  * Assets this plugin refuses outright. Empty: the provider's own token list is
