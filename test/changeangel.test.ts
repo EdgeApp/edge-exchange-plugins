@@ -2,6 +2,7 @@ import { assert } from 'chai'
 import {
   EdgeCorePluginOptions,
   EdgeCurrencyWallet,
+  EdgeFetchOptions,
   EdgeSpendInfo,
   EdgeSwapPlugin,
   EdgeSwapRequest,
@@ -20,8 +21,8 @@ const NETWORK_FEE = 21000
 interface Sent {
   method: string
   path: string
-  key: string
-  body?: any
+  key?: string
+  body?: Record<string, unknown>
 }
 interface Reply {
   status?: number
@@ -30,7 +31,8 @@ interface Reply {
 
 const makePlugin = (
   sent: Sent[],
-  replies: Record<string, Reply> = {}
+  replies: Record<string, Reply> = {},
+  warnings: unknown[][] = []
 ): EdgeSwapPlugin => {
   const all: Record<string, Reply> = {
     quote: {
@@ -47,27 +49,31 @@ const makePlugin = (
     },
     ...replies
   }
-  const fetchCors = async (uri: string, opts: any): Promise<unknown> => {
+  const fetchCors = async (
+    uri: string,
+    opts: EdgeFetchOptions = {}
+  ): Promise<unknown> => {
     const path = uri.replace('https://changeangel.io/api/partner/', '')
     sent.push({
-      method: opts.method,
+      method: opts.method ?? 'GET',
       path,
-      key: opts.headers['X-API-Key'],
-      body: opts.body == null ? undefined : JSON.parse(opts.body)
+      key: opts.headers?.['X-API-Key'],
+      body: opts.body == null ? undefined : JSON.parse(String(opts.body))
     })
     const { status = 200, body } = all[path]
     const text = typeof body === 'string' ? body : JSON.stringify(body)
     return {
       ok: status < 400,
       status,
-      text: async () => text,
-      json: async () => JSON.parse(text)
+      text: async () => text
     }
   }
   return makeChangeAngelPlugin(({
     io: { fetchCors },
     initOptions: { apiKey: 'ca_test' },
-    log: Object.assign(() => {}, { warn: () => {} })
+    log: Object.assign(() => {}, {
+      warn: (...args: unknown[]) => warnings.push(args)
+    })
   } as unknown) as EdgeCorePluginOptions)
 }
 
@@ -75,29 +81,27 @@ const makeWallet = (
   spends: EdgeSpendInfo[],
   evmChainId: number | undefined = 8453
 ): EdgeCurrencyWallet => {
-  const wallet: any = makeFakeWallet(
+  const fake = makeFakeWallet(
     'base',
     'ETH',
     ETH_ADDRESS,
     '1000000000000000000',
     { [USDC]: makeFakeToken('USDC', `0x${USDC}`, '1000000') }
   )
-  wallet.currencyInfo.evmChainId = evmChainId
-  wallet.balanceMap = new Map([[null, '1000000000000000001']])
-  wallet.getMaxSpendable = async (spendInfo: EdgeSpendInfo) => {
-    assert.equal(spendInfo.skipChecks, true)
-    return (
-      BigInt(wallet.balanceMap.get(null)) - BigInt(NETWORK_FEE)
-    ).toString()
+  const balance = '1000000000000000001'
+  return {
+    ...fake,
+    currencyInfo: { ...fake.currencyInfo, evmChainId },
+    balanceMap: new Map([[null, balance]]),
+    getMaxSpendable: async (spendInfo: EdgeSpendInfo): Promise<string> => {
+      assert.equal(spendInfo.skipChecks, true)
+      return (BigInt(balance) - BigInt(NETWORK_FEE)).toString()
+    },
+    makeSpend: async (spendInfo: EdgeSpendInfo): Promise<EdgeTransaction> => {
+      spends.push(spendInfo)
+      return await fake.makeSpend(spendInfo)
+    }
   }
-  const { makeSpend } = wallet
-  wallet.makeSpend = async (
-    spendInfo: EdgeSpendInfo
-  ): Promise<EdgeTransaction> => {
-    spends.push(spendInfo)
-    return makeSpend(spendInfo)
-  }
-  return wallet
 }
 
 const makeRequest = (
@@ -116,7 +120,7 @@ const makeRequest = (
 const getError = async (
   plugin: EdgeSwapPlugin,
   request: EdgeSwapRequest
-): Promise<any> =>
+): Promise<Error & { nativeMin?: string }> =>
   await plugin.fetchSwapQuote(request, undefined, { infoPayload: {} }).then(
     () => assert.fail('expected an error'),
     error => error
@@ -157,7 +161,8 @@ describe('changeangel', function () {
     assert.equal(quote.toNativeAmount, '1999123456')
     assert.equal(quote.minReceiveAmount, '1979987654')
     assert.equal(quote.isEstimate, true)
-    const action: any = spends[0].savedAction
+    const action = spends[0].savedAction
+    if (action?.actionType !== 'swap') assert.fail('expected a swap action')
     assert.equal(action.orderId, 'abc')
     assert.equal(action.orderUri, 'https://changeangel.io/swap/abc')
   })
@@ -174,7 +179,7 @@ describe('changeangel', function () {
       sent.map(({ path }) => path),
       ['quote', 'swaps', 'swaps/abc']
     )
-    assert.equal(sent[0].body.amount, '0.999999999999979001')
+    assert.equal(sent[0].body?.amount, '0.999999999999979001')
     assert.equal(spends[0].spendTargets[0].nativeAmount, '999999999999979001')
   })
 
@@ -244,6 +249,18 @@ describe('changeangel', function () {
       if (nativeMin != null) assert.equal(error.nativeMin, nativeMin)
     })
   }
+
+  it('logs an answer it does not understand', async function () {
+    const warnings: unknown[][] = []
+    const error = await getError(
+      makePlugin([], { quote: { body: { surprise: 1 } } }, warnings),
+      makeRequest(makeWallet([]))
+    )
+    assert.equal(error.name, 'TypeError')
+    assert.deepEqual(warnings, [
+      ['Unexpected ChangeAngel quote response:', '{"surprise":1}']
+    ])
+  })
 
   it('reports a refused address', async function () {
     const error = await getError(

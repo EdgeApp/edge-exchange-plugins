@@ -5,7 +5,8 @@ import {
   asNumber,
   asObject,
   asOptional,
-  asString
+  asString,
+  Cleaner
 } from 'cleaners'
 import {
   EdgeCorePluginOptions,
@@ -129,11 +130,12 @@ export function makeChangeAngelPlugin(
     }
   }
 
-  const call = async (
+  const call = async <T>(
     request: EdgeSwapRequestPlugin,
+    cleaner: Cleaner<T>,
     path: string,
     body?: object
-  ): Promise<unknown> => {
+  ): Promise<T> => {
     const response = await fetchCors(apiBaseUrl + path, {
       method: body == null ? 'GET' : 'POST',
       headers,
@@ -141,12 +143,17 @@ export function makeChangeAngelPlugin(
       // The API sends no CORS headers, so don't try the WebView first:
       corsBypass: 'always'
     })
+    const text = await response.text()
     if (!response.ok) {
-      const text = await response.text()
       log.warn(`ChangeAngel ${path} error ${response.status}:`, text)
       throw makeError(request, response.status, text)
     }
-    return await response.json()
+    try {
+      return asJSON(cleaner)(text)
+    } catch (error: unknown) {
+      log.warn(`Unexpected ChangeAngel ${path} response:`, text)
+      throw error
+    }
   }
 
   /**
@@ -192,25 +199,21 @@ export function makeChangeAngelPlugin(
       request
     )
 
-    const quote = asQuoteReply(
-      await call(request, 'quote', {
-        from: `${evmChainId}:${fromContractAddress ?? NATIVE_ADDRESS}`,
-        to: `${evmChainId}:${toContractAddress ?? NATIVE_ADDRESS}`,
-        amount: nativeToDenomination(
-          fromWallet,
-          request.nativeAmount,
-          fromTokenId
-        )
-      })
-    )
-    const { id } = asCreateReply(
-      await call(request, 'swaps', {
-        quoteId: quote.quoteId,
-        destination: toAddress,
-        refund: fromAddress
-      })
-    )
-    const swap = asSwapReply(await call(request, `swaps/${id}`))
+    const quote = await call(request, asQuoteReply, 'quote', {
+      from: `${evmChainId}:${fromContractAddress ?? NATIVE_ADDRESS}`,
+      to: `${evmChainId}:${toContractAddress ?? NATIVE_ADDRESS}`,
+      amount: nativeToDenomination(
+        fromWallet,
+        request.nativeAmount,
+        fromTokenId
+      )
+    })
+    const { id } = await call(request, asCreateReply, 'swaps', {
+      quoteId: quote.quoteId,
+      destination: toAddress,
+      refund: fromAddress
+    })
+    const swap = await call(request, asSwapReply, `swaps/${id}`)
 
     // The spend is what the user asked for, never an amount from the API.
     const fromNativeAmount = request.nativeAmount
