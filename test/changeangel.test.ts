@@ -53,6 +53,8 @@ const makePlugin = (
     uri: string,
     opts: EdgeFetchOptions = {}
   ): Promise<unknown> => {
+    // The native fetch on Android would hide the errors:
+    assert.notEqual(opts.corsBypass, 'always')
     const path = uri.replace('https://changeangel.io/api/partner/', '')
     sent.push({
       method: opts.method ?? 'GET',

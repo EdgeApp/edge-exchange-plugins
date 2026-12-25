@@ -139,9 +139,9 @@ export function makeChangeAngelPlugin(
     const response = await fetchCors(apiBaseUrl + path, {
       method: body == null ? 'GET' : 'POST',
       headers,
-      body: body == null ? undefined : JSON.stringify(body),
-      // The API sends no CORS headers, so don't try the WebView first:
-      corsBypass: 'always'
+      // No `corsBypass`: the API allows the WebView's origin, and the native
+      // fetch on Android hides the body of every error, minimums included.
+      body: body == null ? undefined : JSON.stringify(body)
     })
     const text = await response.text()
     if (!response.ok) {
