@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- added: (ChangeAngel) Swap plugin for pairs on the same EVM chain
+
 ## 2.64.2 (2026-12-24)
 
 - fixed: (Xgram) Send the deposit amount the order requires on reverse quotes
