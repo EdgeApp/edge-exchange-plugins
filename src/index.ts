@@ -2,6 +2,7 @@ import 'regenerator-runtime/runtime'
 
 import type { EdgeCorePlugins } from 'edge-core-js/types'
 
+import { makeChangeAngelPlugin } from './swap/central/changeangel'
 import { makeChangeHeroPlugin } from './swap/central/changehero'
 import { makeChangellyPlugin } from './swap/central/changelly'
 import { makeChangeNowPlugin } from './swap/central/changenow'
@@ -36,6 +37,7 @@ import { xrpdex } from './swap/xrpDexInfo'
 const plugins = {
   // Swap plugins:
   bridgeless: makeBridgelessPlugin,
+  changeangel: makeChangeAngelPlugin,
   changehero: makeChangeHeroPlugin,
   changelly: makeChangellyPlugin,
   changenow: makeChangeNowPlugin,
