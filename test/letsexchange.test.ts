@@ -3,7 +3,8 @@ import {
   EdgeCorePluginOptions,
   EdgeCurrencyWallet,
   EdgeSwapRequest,
-  EdgeToken
+  EdgeToken,
+  SwapAboveLimitError
 } from 'edge-core-js/types'
 import { describe, it } from 'mocha'
 
@@ -104,6 +105,36 @@ describe('LetsExchange Hyperliquid codes', function () {
         assert.equal((error as Error).name, 'SwapCurrencyError')
       }
     )
+  })
+})
+
+describe('LetsExchange limits', function () {
+  it('reports the maximum when the amount is above it', async function () {
+    const coins = [
+      { code: 'ETH', networks: [{ code: 'ETH', contract_address: null }] },
+      { code: 'HYPE', networks: [{ code: 'HYPEEVM', contract_address: null }] }
+    ]
+    const info = { min_amount: '0.01', max_amount: '0.05', amount: '1' }
+    const plugin = makeLetsExchangePlugin(({
+      io: {
+        fetchCors: async (uri: string) => ({
+          ok: true,
+          status: 200,
+          json: async () => (uri.endsWith('/v2/coins') ? coins : info)
+        })
+      },
+      initOptions: { apiKey: 'test-key' },
+      log: Object.assign(() => {}, { warn() {} })
+    } as unknown) as EdgeCorePluginOptions)
+
+    const error = await plugin
+      .fetchSwapQuote(makeRequest(null), undefined, { infoPayload: {} })
+      .then(
+        () => assert.fail('expected an error'),
+        (error: SwapAboveLimitError) => error
+      )
+    assert.equal(error.name, 'SwapAboveLimitError')
+    assert.equal(error.nativeMax, '50000000000000000')
   })
 })
 

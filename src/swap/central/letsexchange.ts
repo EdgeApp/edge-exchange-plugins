@@ -297,7 +297,7 @@ export function makeLetsExchangePlugin(
       if (gt(request.nativeAmount, nativeMax)) {
         throw new SwapAboveLimitError(
           swapInfo,
-          nativeMin,
+          nativeMax,
           reverseQuote ? 'to' : 'from'
         )
       }
