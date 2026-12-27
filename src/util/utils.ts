@@ -48,7 +48,8 @@ export const shareInFlight = <T>(
 }
 
 //
-// All routines below borrowed verbatim from edge-react-gui
+// The routines below are based on edge-react-gui. The waterfalls differ from
+// their originals there.
 //
 
 type AsyncFunction = () => Promise<any>
@@ -76,51 +77,79 @@ export const shuffleArray = <T>(array: T[]): T[] => {
   return array
 }
 
+/**
+ * Runs the functions in order until one succeeds. The next one starts when the
+ * current one fails, or after `timeoutMs` without an answer. A slow one stays
+ * in the race, so its late answer still counts. A server that never answers
+ * cannot hold a failing call open: once the last function has started, a new
+ * failure gives the rest `timeoutMs` more before it is thrown. If one had failed
+ * by then, the rest get what is left of `timeoutMs` per function, so the time a
+ * quick failure did not use goes to them. With no failure to report, the wait is
+ * as long as the functions themselves take.
+ */
 export async function asyncWaterfall(
   asyncFuncs: AsyncFunction[],
   timeoutMs: number = 5000
 ): Promise<any> {
-  let pending = asyncFuncs.length
-  const promises: Array<Promise<any>> = []
-  for (const func of asyncFuncs) {
-    const index = promises.length
-    promises.push(
-      func().catch(e => {
-        e.index = index
-        throw e
-      })
-    )
-    if (pending > 1) {
-      promises.push(
-        new Promise((resolve, reject) => {
-          snooze(timeoutMs)
-            .then(() => {
-              resolve('async_waterfall_timed_out')
-            })
-            .catch(e => reject(e))
-        })
-      )
-    }
-    try {
-      const result = await Promise.race(promises)
-      if (result === 'async_waterfall_timed_out') {
-        const p = promises.pop()
-        p?.then().catch()
-        --pending
-      } else {
-        return result
-      }
-    } catch (e: any) {
-      const i = e.index
-      promises.splice(i, 1)
-      const p = promises.pop()
-      p?.then().catch()
-      --pending
-      if (pending === 0) {
-        throw e
-      }
-    }
+  if (asyncFuncs.length === 0) throw new Error('No servers to ask')
+
+  type Outcome =
+    | { type: 'success'; value: unknown }
+    | { type: 'failure'; index: number; error: unknown }
+    | { type: 'timeout' }
+
+  const lastIndex = asyncFuncs.length - 1
+  const deadline = Date.now() + timeoutMs * asyncFuncs.length
+  const running = new Map<number, Promise<Outcome>>()
+  let lastError: unknown
+
+  const startTimer = async (ms: number = timeoutMs): Promise<Outcome> => {
+    await snooze(ms)
+    return { type: 'timeout' }
   }
+
+  /** Waits for the next event, and forgets a function that failed. */
+  const nextOutcome = async (
+    ...timers: Array<Promise<Outcome>>
+  ): Promise<Outcome> => {
+    const outcome = await Promise.race([...running.values(), ...timers])
+    if (outcome.type === 'failure') {
+      running.delete(outcome.index)
+      lastError = outcome.error
+    }
+    return outcome
+  }
+
+  for (let index = 0; index < asyncFuncs.length; ++index) {
+    running.set(
+      index,
+      asyncFuncs[index]().then(
+        (value): Outcome => ({ type: 'success', value }),
+        (error: unknown): Outcome => ({ type: 'failure', index, error })
+      )
+    )
+    // The last function has no successor to start, so it needs no timer:
+    if (index === lastIndex) break
+    const timer = startTimer()
+    let outcome: Outcome
+    do {
+      outcome = await nextOutcome(timer)
+      if (outcome.type === 'success') return outcome.value
+      // An earlier function that fails leaves the current one its full time:
+    } while (outcome.type === 'failure' && running.has(index))
+  }
+
+  const finalTimers: Array<Promise<Outcome>> = []
+  if (running.size < asyncFuncs.length) {
+    finalTimers.push(startTimer(Math.max(timeoutMs, deadline - Date.now())))
+  }
+  while (running.size > 0) {
+    const outcome = await nextOutcome(...finalTimers)
+    if (outcome.type === 'success') return outcome.value
+    if (outcome.type === 'timeout') break
+    if (finalTimers.length === 0) finalTimers.push(startTimer())
+  }
+  throw lastError
 }
 
 export async function fetchWaterfall(

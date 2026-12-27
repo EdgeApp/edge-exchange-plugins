@@ -1415,20 +1415,28 @@ describe('houdini offline behaviors', function () {
     expect(new Set(run.assetUrls).size).equals(2)
   })
 
-  it('fails the load when the first info server errors after 5 seconds', async function () {
-    // `asyncWaterfall` drops the second server's pending answer here. The
-    // quote must still end, with the error that names the info server.
+  it('keeps the second info server when the first errors late', async function () {
     const run = makeScriptedPlugin({
       quotes: [privateQuote],
       assetStatuses: [503, 200],
       assetDelays: [6000, 2000]
     })
     await withVirtualTimers(async () => {
-      let error: unknown
-      await quoteSonicToStellar(run).catch((caught: unknown) => {
-        error = caught
-      })
-      expect(String(error)).contains('Edge info server')
+      const quote = await quoteSonicToStellar(run)
+      expect(quote.pluginId).equals('houdini')
+    })
+    expect(run.assetUrls.length).equals(2)
+  })
+
+  it('keeps a slow first info server when the second errors', async function () {
+    const run = makeScriptedPlugin({
+      quotes: [privateQuote],
+      assetStatuses: [200, 503],
+      assetDelays: [6000, 0]
+    })
+    await withVirtualTimers(async () => {
+      const quote = await quoteSonicToStellar(run)
+      expect(quote.pluginId).equals('houdini')
     })
     expect(run.assetUrls.length).equals(2)
   })
