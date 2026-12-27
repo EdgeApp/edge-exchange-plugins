@@ -463,6 +463,8 @@ describe('lifi fetchSwapQuote route check', function () {
     warnings: string[]
     /** What the info server answers, 'not found' unless a test sets it */
     info: { json?: unknown }
+    /** Tokens LI.FI does not know, by address */
+    unlistedTokens: Set<string>
   }
 
   const makeHarness = (
@@ -475,6 +477,7 @@ describe('lifi fetchSwapQuote route check', function () {
   ): Harness => {
     const quoteUrls: string[] = []
     const info: Harness['info'] = {}
+    const unlistedTokens = new Set<string>()
     const logs: string[] = []
     const warnings: string[] = []
     const log = Object.assign(
@@ -493,6 +496,11 @@ describe('lifi fetchSwapQuote route check', function () {
           json: async () => json,
           text: async () => text
         }
+      }
+      if (url.includes('v1/token')) {
+        const token = new URL(url).searchParams.get('token') ?? ''
+        const isUnlisted = unlistedTokens.has(token)
+        return { ok: !isUnlisted, status: isUnlisted ? 404 : 200 }
       }
       // The info server is optional, and the plugin falls back to defaults:
       if (info.json == null) {
@@ -538,7 +546,8 @@ describe('lifi fetchSwapQuote route check', function () {
       signed: from.signed,
       logs,
       warnings,
-      info
+      info,
+      unlistedTokens
     }
   }
 
@@ -797,6 +806,130 @@ describe('lifi fetchSwapQuote route check', function () {
     assert.equal(quoteUrls.length, 2)
   })
 
+  /** Quotes against a single refusal, returning the error it becomes as text */
+  const fetchRefusal = async (
+    status: number,
+    text: string,
+    unlistedToken?: string
+  ): Promise<string> => {
+    const { fetchQuote, unlistedTokens } = makeHarness(
+      [{ status, text }],
+      ethereum,
+      null,
+      bsc,
+      BSC_USDT
+    )
+    if (unlistedToken != null) unlistedTokens.add(unlistedToken)
+    return await fetchQuote(ETH_AMOUNT).then(
+      () => 'a quote',
+      (e: unknown) => String(e)
+    )
+  }
+
+  /** LI.FI's reply when it tried tools and each failed with its own code */
+  const failedTools = (...codes: string[]): string =>
+    JSON.stringify({
+      message: 'No available quotes for the requested transfer',
+      code: 1002,
+      errors: {
+        filteredOut: [],
+        failed: codes.map(code => ({
+          overallPath: '1:ETH-near-56:USDT',
+          subpaths: { '1:ETH-near-56:USDT': [{ errorType: 'NO_QUOTE', code }] }
+        }))
+      }
+    })
+
+  it('maps a refused quote by the codes of the tools LI.FI tried', async function () {
+    const cases: Array<[number, string, string]> = [
+      [404, failedTools('NO_POSSIBLE_ROUTE'), 'SwapCurrencyError'],
+      [400, '{"message":"No route","code":1002}', 'SwapCurrencyError'],
+      [400, '{"message":"No route","code":"1002"}', 'SwapCurrencyError'],
+      [
+        404,
+        failedTools('NO_POSSIBLE_ROUTE', 'TOOL_TIMEOUT'),
+        'SwapCurrencyError'
+      ],
+      [404, '<html>Not found</html>', 'Error'],
+      [
+        404,
+        failedTools('NO_POSSIBLE_ROUTE', 'AMOUNT_TOO_LOW'),
+        'SwapBelowLimitError'
+      ],
+      [404, failedTools('FEES_HIGHER_THAN_AMOUNT'), 'SwapBelowLimitError'],
+      [404, failedTools('AMOUNT_TOO_HIGH'), 'SwapAboveLimitError'],
+      [404, failedTools('INSUFFICIENT_LIQUIDITY'), 'SwapAboveLimitError'],
+      [
+        404,
+        failedTools('DIFFERENT_RECIPIENT_NOT_SUPPORTED', 'NO_POSSIBLE_ROUTE'),
+        'SwapAddressError'
+      ],
+      [
+        404,
+        failedTools('DIFFERENT_RECIPIENT_NOT_SUPPORTED', 'AMOUNT_TOO_LOW'),
+        'SwapBelowLimitError'
+      ],
+      [
+        404,
+        failedTools('AMOUNT_TOO_HIGH', 'AMOUNT_TOO_LOW'),
+        'SwapBelowLimitError'
+      ]
+    ]
+    for (const [status, text, name] of cases) {
+      const error = await fetchRefusal(status, text)
+      assert.isTrue(error.startsWith(`${name}: `), `${text} gave ${error}`)
+    }
+  })
+
+  it('blames the pair for a refused parameter only when a token is unlisted', async function () {
+    const text = '{"message":"Invalid parameter","code":1011}'
+    for (const unlistedToken of [ZERO_ADDRESS, `0x${BSC_USDT}`]) {
+      const error = await fetchRefusal(400, text, unlistedToken)
+      assert.match(error, /^SwapCurrencyError: /)
+    }
+    assert.equal(
+      await fetchRefusal(400, text),
+      'Error: LI.FI quote failed: HTTP 400, code 1011: Invalid parameter'
+    )
+  })
+
+  it('does not blame the pair when every tool was down', async function () {
+    assert.equal(
+      await fetchRefusal(404, failedTools('TOOL_TIMEOUT', 'RPC_ERROR')),
+      'Error: LI.FI quote failed: HTTP 404, code 1002, TOOL_TIMEOUT, RPC_ERROR: No available quotes for the requested transfer'
+    )
+  })
+
+  it('names an outage without its whole reply', async function () {
+    const limited = await fetchRefusal(
+      429,
+      '{"message":"Rate limit exceeded","code":1005,"trace":"abc"}'
+    )
+    assert.equal(
+      limited,
+      'Error: LI.FI quote failed: HTTP 429, code 1005: Rate limit exceeded'
+    )
+    assert.equal(
+      await fetchRefusal(502, '<html>' + 'x'.repeat(1000)),
+      `Error: LI.FI quote failed: HTTP 502, code none: <html>${'x'.repeat(194)}`
+    )
+  })
+
+  it('gives up when the retry finds no route', async function () {
+    const { quoteUrls, fetchQuote } = makeHarness(
+      [
+        { json: quotes['eth-bscusdt-symbiosis'] },
+        { status: 404, text: failedTools('NO_POSSIBLE_ROUTE') }
+      ],
+      ethereum,
+      null,
+      bsc,
+      BSC_USDT
+    )
+    await expectSwapError(fetchQuote(ETH_AMOUNT))
+    assert.equal(quoteUrls.length, 2)
+  })
+
   it('keeps the limit error when the retry is below its minimum', async function () {
     const { fetchQuote } = makeHarness(
       [
@@ -847,6 +980,43 @@ describe('lifi fetchSwapQuote route check', function () {
     assert.notInclude(quoteUrls[0], 'denyBridges')
     assert.include(quoteUrls[1], 'denyBridges=symbiosis')
     assert.include(quoteUrls[2], 'denyBridges=symbiosis')
+  })
+
+  it('lets a max swap fit under the limit once its fee is off', async function () {
+    const json = copy(quotes['eth-bscusdt-denysym'])
+    json.estimate.fromAmount = '100000000000000000'
+    const { quoteUrls, fetchMaxQuote } = makeHarness(
+      [
+        { status: 404, text: failedTools('AMOUNT_TOO_HIGH') },
+        { json },
+        { json: quotes['eth-bscusdt-denysym'] }
+      ],
+      ethereum,
+      null,
+      bsc,
+      BSC_USDT,
+      ETH_AMOUNT
+    )
+    await fetchMaxQuote()
+    assert.deepEqual(
+      quoteUrls.map(url => new URL(url).searchParams.get('fromAmount')),
+      [ETH_AMOUNT, '100000000000000000', ETH_AMOUNT]
+    )
+  })
+
+  it('refuses a max swap whose final amount is over the limit', async function () {
+    const json = copy(quotes['eth-bscusdt-denysym'])
+    json.estimate.fromAmount = '100000000000000000'
+    const refusal = { status: 404, text: failedTools('AMOUNT_TOO_HIGH') }
+    const { fetchMaxQuote } = makeHarness(
+      [refusal, { json }, refusal],
+      ethereum,
+      null,
+      bsc,
+      BSC_USDT,
+      ETH_AMOUNT
+    )
+    await expectSwapError(fetchMaxQuote(), 'SwapAboveLimitError')
   })
 
   it('gives a max probe and its final quote one retry between them', async function () {

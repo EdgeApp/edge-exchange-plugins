@@ -30,7 +30,9 @@ import {
   BASE_USDC,
   BSC_USDT,
   ETH_ICP,
+  ethereum,
   ethereumIcp,
+  hyperevm,
   makeWallet,
   WalletSpec
 } from './fakeLifiWallets'
@@ -117,6 +119,69 @@ describe('lifi nettest', function () {
         `\nIf the swap on Ethereum fails, you receive ${check.fallback.currencyCode} on Ethereum.`
       )
       assert.include(['USDC', 'ICP', 'ETH'], check.fallback.currencyCode)
+    }
+  })
+
+  it('maps live refusals to the errors Edge shows', async function () {
+    const plugin = makeLifiPlugin(({
+      initOptions: {},
+      io: { fetch, fetchCors: fetch },
+      log: Object.assign(() => {}, { warn: () => {} })
+    } as unknown) as EdgeCorePluginOptions)
+    // Dust is left out: LI.FI quotes it on some routes and refuses it on others
+    const unlistedToken = '00000000000000000000000000000000000000ab'
+    const cases: Array<{
+      from: WalletSpec
+      fromTokenId: EdgeTokenId
+      to: WalletSpec
+      toTokenId: EdgeTokenId
+      nativeAmount: string
+      name: string
+    }> = [
+      {
+        from: base,
+        fromTokenId: BASE_USDC,
+        to: hyperevm,
+        toTokenId: null,
+        nativeAmount: '50000000000000',
+        name: 'SwapAboveLimitError'
+      },
+      {
+        from: ethereum,
+        fromTokenId: null,
+        to: { ...base, tokens: { [unlistedToken]: ['FAKE', 18] } },
+        toTokenId: unlistedToken,
+        nativeAmount: '100000000000000000',
+        name: 'SwapCurrencyError'
+      }
+    ]
+    for (const {
+      from,
+      fromTokenId,
+      to,
+      toTokenId,
+      nativeAmount,
+      name
+    } of cases) {
+      const request: EdgeSwapRequest = {
+        fromWallet: makeWallet(from).wallet,
+        toWallet: makeWallet(to).wallet,
+        fromTokenId,
+        toTokenId,
+        nativeAmount,
+        quoteFor: 'from'
+      }
+      const error = await plugin
+        .fetchSwapQuote(request, undefined, {
+          infoPayload: {},
+          promoCode: undefined
+        })
+        .then(
+          () => 'a quote',
+          (e: unknown) => String(e)
+        )
+      console.log(`      ${error}`)
+      assert.isTrue(error.startsWith(`${name}: `), error)
     }
   })
 

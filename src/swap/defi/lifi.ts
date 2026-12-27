@@ -1,6 +1,7 @@
 import { add, div, eq, lt, mul, round } from 'biggystring'
 import {
   asArray,
+  asJSON,
   asMaybe,
   asNumber,
   asObject,
@@ -9,6 +10,7 @@ import {
   asUnknown
 } from 'cleaners'
 import {
+  asMaybeSwapAboveLimitError,
   EdgeCorePluginOptions,
   EdgeCurrencyConfig,
   EdgeCurrencyInfo,
@@ -22,6 +24,8 @@ import {
   EdgeTokenId,
   EdgeTransaction,
   InsufficientFundsError,
+  SwapAboveLimitError,
+  SwapAddressError,
   SwapBelowLimitError,
   SwapCurrencyError
 } from 'edge-core-js/types'
@@ -365,6 +369,41 @@ const asStepName = asObject({
     name: asString
   })
 })
+
+const asErrorCode = asMaybe(asNumberString)
+
+/**
+ * A refused quote. The code that explains it can sit on the reply itself or
+ * on any tool LI.FI tried, listed under each hop of the routes that failed.
+ */
+const asV1Error = asJSON(
+  asObject({
+    message: asMaybe(asString),
+    code: asErrorCode,
+    errors: asMaybe(
+      asObject({
+        failed: asMaybe(
+          asArray(
+            asObject({
+              subpaths: asMaybe(
+                asObject(asArray(asObject({ code: asErrorCode })))
+              )
+            })
+          )
+        )
+      })
+    )
+  })
+)
+
+/** LI.FI's reply code for "no route found" */
+const NOT_FOUND_CODE = '1002'
+
+/** LI.FI's reply code for a parameter it refuses, whichever one it is */
+const VALIDATION_CODE = '1011'
+
+/** Tool codes for a failure that says nothing about the pair */
+const OUTAGE_CODES = new Set(['RPC_ERROR', 'TOOL_TIMEOUT', 'UNKNOWN_ERROR'])
 
 /**
  * Bridges that fill the destination from their own liquidity, so the user
@@ -729,6 +768,23 @@ export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       ...(slippage != null ? { slippage } : {})
     }
 
+    /** False when LI.FI does not know one of the tokens or its chain */
+    const areTokensListed = async (): Promise<boolean> => {
+      for (const params of [
+        { chain: fromChain, token: from.address },
+        { chain: toChain, token: to.address }
+      ]) {
+        const { status } = await fetchWaterfall(
+          fetchCors,
+          lifiServers,
+          `v1/token?${makeQueryParams(params)}`,
+          { headers }
+        )
+        if (status === 400 || status === 404) return false
+      }
+      return true
+    }
+
     const fetchRoute = async (
       denyBridges: string | undefined
     ): Promise<{
@@ -749,12 +805,16 @@ export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       )
 
       if (!quoteResponse.ok) {
-        const responseText = await quoteResponse.text()
-
-        if (responseText.includes('AMOUNT_TOO_LOW'))
-          throw new SwapBelowLimitError(swapInfo, undefined, 'from')
-
-        throw new Error(`Lifi could not fetch v1/quote: ${responseText}`)
+        const text = await quoteResponse.text()
+        // An unlisted token gets the same code as any bad parameter, so only
+        // a look at the tokens tells an unsupported pair from a broken quote:
+        if (
+          asMaybe(asV1Error)(text)?.code === VALIDATION_CODE &&
+          !(await areTokensListed())
+        ) {
+          throw new SwapCurrencyError(swapInfo, request)
+        }
+        throw makeQuoteError(quoteResponse.status, text, request)
       }
 
       const quote = asV1Quote(await quoteResponse.json())
@@ -1019,6 +1079,28 @@ export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     }
   }
 
+  /**
+   * Quotes a max swap to learn its network fee. A balance over LI.FI's limit
+   * can still fit once that fee is subtracted, so quote half of it instead:
+   * the fee is the same, and the final quote checks the limit.
+   */
+  const fetchMaxProbe = async (
+    request: EdgeSwapRequestPlugin,
+    state: LifiQuoteState
+  ): Promise<SwapOrder> => {
+    try {
+      return await fetchSwapQuoteInner(request, true, state)
+    } catch (e: unknown) {
+      if (asMaybeSwapAboveLimitError(e) == null) throw e
+      const nativeAmount = div(request.nativeAmount, '2')
+      return await fetchSwapQuoteInner(
+        { ...request, nativeAmount },
+        true,
+        state
+      )
+    }
+  }
+
   const out: EdgeSwapPlugin = {
     swapInfo,
 
@@ -1037,12 +1119,7 @@ export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
             quoteFor: 'from'
           }
         } else {
-          newRequest = await getMaxSwappable(
-            fetchSwapQuoteInner,
-            request,
-            true,
-            state
-          )
+          newRequest = await getMaxSwappable(fetchMaxProbe, request, state)
         }
       }
       const swapOrder = await fetchSwapQuoteInner(newRequest, false, state)
@@ -1050,4 +1127,49 @@ export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     }
   }
   return out
+}
+
+/**
+ * Explains a refused quote. A limit or an address rule outranks a missing
+ * route, since another amount or wallet could still find one.
+ */
+const makeQuoteError = (
+  status: number,
+  responseText: string,
+  request: EdgeSwapRequestPlugin
+): Error => {
+  const body = asMaybe(asV1Error)(responseText)
+  const toolCodes = new Set<string>()
+  for (const { subpaths = {} } of body?.errors?.failed ?? []) {
+    for (const attempts of Object.values(subpaths)) {
+      for (const { code } of attempts) {
+        if (code != null) toolCodes.add(code)
+      }
+    }
+  }
+  const code = body?.code ?? 'none'
+  const codes = new Set([code, ...toolCodes])
+
+  if (codes.has('AMOUNT_TOO_LOW') || codes.has('FEES_HIGHER_THAN_AMOUNT')) {
+    return new SwapBelowLimitError(swapInfo, undefined, 'from')
+  }
+  if (codes.has('AMOUNT_TOO_HIGH') || codes.has('INSUFFICIENT_LIQUIDITY')) {
+    return new SwapAboveLimitError(swapInfo, undefined, 'from')
+  }
+  if (codes.has('DIFFERENT_RECIPIENT_NOT_SUPPORTED')) {
+    return new SwapAddressError(swapInfo, { reason: 'mustMatch' })
+  }
+
+  // No route is an answer about the pair, unless every tool was down:
+  const isOutage =
+    toolCodes.size > 0 && [...toolCodes].every(code => OUTAGE_CODES.has(code))
+  if (code === NOT_FOUND_CODE && !isOutage) {
+    return new SwapCurrencyError(swapInfo, request)
+  }
+  const message = body?.message ?? responseText.slice(0, ERROR_TEXT_LENGTH)
+  return new Error(
+    `LI.FI quote failed: HTTP ${status}, code ${[...codes].join(
+      ', '
+    )}: ${message}`
+  )
 }
