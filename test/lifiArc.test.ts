@@ -237,16 +237,17 @@ describe('lifi pullsFromWallet', function () {
 })
 
 describe('lifi checkQuotedAmount', function () {
-  it('accepts a quote at or below the requested amount', function () {
+  it('accepts a quote for the requested amount', function () {
     checkQuotedAmount('2500000', '2500000')
-    checkQuotedAmount('2499999', '2500000')
   })
 
-  it('throws on a quote above the requested amount', function () {
-    assert.throws(
-      () => checkQuotedAmount('2500001', '2500000'),
-      'LI.FI quoted 2500001, above the requested 2500000'
-    )
+  it('throws on a quote for any other amount', function () {
+    for (const quoted of ['2499999', '2500001']) {
+      assert.throws(
+        () => checkQuotedAmount(quoted, '2500000'),
+        `LI.FI quoted ${quoted}, not the requested 2500000`
+      )
+    }
   })
 })
 
@@ -272,15 +273,24 @@ describe('lifi fetchSwapQuote', function () {
     return quote
   }
 
-  const makeHarness = (quoteJson: unknown, balance: string): Harness => {
+  const makeHarness = (
+    quoteJson: typeof arcUsdcToEurc,
+    balance: string
+  ): Harness => {
     const quoteUrls: string[] = []
     const spends: EdgeSpendInfo[] = []
     let maxSpendable = '0'
+    let isMax = false
 
     const fetch = async (url: string): Promise<unknown> => {
       if (url.includes('v1/quote')) {
         quoteUrls.push(url)
-        return { ok: true, json: async () => quoteJson }
+        // A max swap asks for two amounts, and LI.FI echoes the one asked:
+        const fromAmount = isMax
+          ? new URL(url).searchParams.get('fromAmount')
+          : quoteJson.estimate.fromAmount
+        const estimate = { ...quoteJson.estimate, fromAmount }
+        return { ok: true, json: async () => ({ ...quoteJson, estimate }) }
       }
       // The info server is optional, and the plugin falls back to defaults:
       return { ok: false, text: async () => 'not found' }
@@ -329,6 +339,7 @@ describe('lifi fetchSwapQuote', function () {
     /** A max request, where the engine reports `amount` as spendable */
     const fetchMaxQuote = async (amount: string): Promise<EdgeSwapQuote> => {
       maxSpendable = amount
+      isMax = true
       const request: EdgeSwapRequest = {
         fromWallet: wallet,
         toWallet: wallet,
@@ -467,7 +478,7 @@ describe('lifi fetchSwapQuote', function () {
     await expectRejection(fetchQuote('2500000000000000000'), error => {
       assert.equal(
         error.message,
-        'LI.FI quoted 2500001, above the requested 2500000'
+        'LI.FI quoted 2500001, not the requested 2500000'
       )
     })
     assert.equal(spends.length, 0)

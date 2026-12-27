@@ -1,4 +1,4 @@
-import { add, div, gt, lt, mul, round } from 'biggystring'
+import { add, div, eq, lt, mul, round } from 'biggystring'
 import {
   asArray,
   asMaybe,
@@ -210,16 +210,16 @@ export const pullsFromWallet = (
 ): boolean => fromTokenId != null || hexToDecimal(transactionValue) === '0'
 
 /**
- * The spend and the approval both take LI.FI's amount, so a quote spending
- * more than was asked would take more than the user agreed to.
+ * The spend and the approval both take LI.FI's amount, so a quote for any
+ * other amount than was asked would not be the swap the user agreed to.
  */
 export const checkQuotedAmount = (
   quotedAmount: string,
   requestedAmount: string
 ): void => {
-  if (gt(quotedAmount, requestedAmount)) {
+  if (!eq(quotedAmount, requestedAmount)) {
     throw new Error(
-      `LI.FI quoted ${quotedAmount}, above the requested ${requestedAmount}`
+      `LI.FI quoted ${quotedAmount}, not the requested ${requestedAmount}`
     )
   }
 }
