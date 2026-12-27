@@ -1,4 +1,4 @@
-import { add, div, gt, max, mul, round } from 'biggystring'
+import { add, div, eq, gt, lte, max, mul, round, sub } from 'biggystring'
 import {
   EdgeCurrencyWallet,
   EdgeFetchFunction,
@@ -243,66 +243,69 @@ export const memoType = (pluginId: string): EdgeMemoOption['type'] => {
 }
 
 /**
- * Find the minimum native swap amount that succeeds.
+ * Find the minimum native swap amount that succeeds, to within one percent.
  *
  * Strategy:
  * 1) Exponential search upward from a starting native amount to find a
  *    successful upper bound.
- * 2) Binary search between the last failing amount and the first
+ * 2) Binary search between the largest failing amount and the first
  *    successful amount to find the minimum working native amount.
+ *
+ * An amount that works at or below `failedNativeAmount` is returned as it is:
+ * the failed amount is then too large, and has no minimum above it to find.
+ *
+ * Errors from `quoteTester` end the search, since a quote that could not be
+ * fetched says nothing about the amount.
  */
 export async function findMinimumSwapAmount({
-  startingNativeAmount,
+  startingNativeAmount = '1',
+  failedNativeAmount = '0',
   expandIterations = 10,
   maxIterations = 20,
   quoteTester
 }: {
   startingNativeAmount?: string
-  /** Max doubling steps to find an upper bound */
+  /** An amount already known to fail */
+  failedNativeAmount?: string
+  /** Max amounts to try, doubling each time, to find an upper bound */
   expandIterations?: number
   /** Max bisection steps between bounds */
   maxIterations?: number
   /** Returns true if quote succeeds */
   quoteTester: (nativeAmount: string) => Promise<boolean>
 }): Promise<string | undefined> {
-  // Ensure a sane starting point >= 1
-  let amount = startingNativeAmount?.toString() ?? '1'
-
   // 1) Exponential search to find a successful upper bound
-  let lowFail = '0'
-  let highSuccess: string | undefined
+  let low = failedNativeAmount
+  let high: string | undefined
+  let amount = startingNativeAmount
   for (let i = 0; i < expandIterations; i++) {
-    const ok = await quoteTester(amount).catch(() => false)
-    if (ok) {
-      highSuccess = amount
-      break
+    if (!eq(amount, failedNativeAmount)) {
+      if (await quoteTester(amount)) {
+        high = amount
+        break
+      }
+      if (gt(amount, low)) low = amount
     }
-    lowFail = amount
     amount = mul(amount, '2')
   }
 
-  if (highSuccess == null) {
-    // Could not find any working amount in expansion phase
-    return undefined
-  }
+  // Could not find any working amount in expansion phase
+  if (high == null) return undefined
 
-  // 2) Binary search between (lowFail, highSuccess]
-  let low = lowFail
-  let high = highSuccess
-  let lastWorkingAmount: string | undefined = highSuccess
+  // 2) Binary search between (low, high]
+  for (let i = 0; i < maxIterations; i++) {
+    const tolerance = max(div(high, '100'), '1')
+    if (lte(sub(high, low), tolerance)) break
 
-  for (let i = 0; i < maxIterations && gt(high, low); i++) {
     const mid = round(div(add(low, high), '2'), 0)
-    if (await quoteTester(mid).catch(() => false)) {
-      lastWorkingAmount = mid
+    if (await quoteTester(mid)) {
       high = mid
     } else {
-      // Exclude failing mid to avoid infinite loops
-      low = add(mid, '1')
+      low = mid
     }
   }
 
-  return lastWorkingAmount
+  return high
 }
 
 export function getTokenMultiplier(

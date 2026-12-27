@@ -1,7 +1,8 @@
-import { div, gte, lte, mul, round, sub } from 'biggystring'
+import { div, gt, gte, lte, round, sub } from 'biggystring'
 import {
   asArray,
   asEither,
+  asJSON,
   asNull,
   asNumber,
   asObject,
@@ -9,10 +10,12 @@ import {
   asString,
   asTuple,
   asUnknown,
-  asValue
+  asValue,
+  Cleaner
 } from 'cleaners'
 import {
   EdgeCorePluginOptions,
+  EdgeFetchResponse,
   EdgeSpendInfo,
   EdgeSwapInfo,
   EdgeSwapPlugin,
@@ -29,6 +32,7 @@ import { base64 } from 'rfc4648'
 
 import { rango as rangoMapping } from '../../mappings/rango'
 import {
+  denominationToNative,
   getMaxSwappable,
   makeSwapPluginQuote,
   mapToStringMap,
@@ -43,7 +47,8 @@ import {
   getAddress,
   hexToDecimal,
   makeQueryParams,
-  promiseWithTimeout
+  promiseWithTimeout,
+  QueryParams
 } from '../../util/utils'
 import {
   asV3RatesParams,
@@ -75,6 +80,10 @@ const RANGO_SERVERS_DEFAULT = ['https://api.rango.exchange']
 const PARENT_TOKEN_CONTRACT_ADDRESS = '0x0'
 
 const DEFAULT_SLIPPAGE = '5'
+
+// The search for a minimum starts near $300 and doubles, so the fifth amount
+// it tries is $4,800
+const MINIMUM_SEARCH_AMOUNTS = 5
 
 /**
  * Rango authenticates with the `apikey` query parameter. Its gateway still
@@ -144,7 +153,8 @@ const createAssetString = (
   currencyCode: string
 ): string => {
   if (['COSMOS', 'MAYA', 'OSMOSIS', 'THOR', 'AXELAR'].includes(mainnetCode)) {
-    // For Cosmos chains, Rango expects BLOCKCHAIN.SYMBOL format
+    // For Cosmos chains, Rango expects BLOCKCHAIN.SYMBOL format. It answers a
+    // bare `COSMOS` with "You should send symbol or address for cosmos chains."
     if (contractAddress === PARENT_TOKEN_CONTRACT_ADDRESS) {
       // Native tokens: BLOCKCHAIN.SYMBOL (e.g., COSMOS.ATOM, OSMOSIS.OSMO)
       return `${mainnetCode}.${currencyCode}`
@@ -215,8 +225,9 @@ const asSwapFee = asObject({
 })
 
 const asAmountRestriction = asObject({
-  min: asString,
-  max: asString,
+  // A route can be limited on one side only, with null for the other
+  min: asOptional(asString),
+  max: asOptional(asString),
   type: asString // "EXCLUSIVE"
 })
 
@@ -240,6 +251,9 @@ const asRoutingResultType = asValue(
   'NO_ROUTE',
   'INPUT_LIMIT_ISSUE'
 )
+
+/** The quote endpoint answers like the swap endpoint, with no transaction */
+const asQuoteResponse = asObject({ resultType: asRoutingResultType })
 
 const asEvmTransaction = asObject({
   type: asValue('EVM'),
@@ -449,6 +463,15 @@ type ExchangeInfo = ReturnType<typeof asExchangeInfo>
 let exchangeInfo: ExchangeInfo | undefined
 let exchangeInfoLastUpdate = 0
 
+/**
+ * Reads a JSON reply. The fetch library's own parser quotes the URL when it
+ * fails, and this URL holds the API key.
+ */
+const readReply = async <T>(
+  response: EdgeFetchResponse,
+  cleaner: Cleaner<T>
+): Promise<T> => asJSON(cleaner)(await response.text())
+
 export function makeRangoPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
   const { io, log } = opts
   const { fetchCors = io.fetch } = io
@@ -461,6 +484,104 @@ export function makeRangoPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
   }
 
   let rangoServers: string[] = RANGO_SERVERS_DEFAULT
+
+  /** Finds the native amount worth about $300, if the asset has a rate */
+  const getSearchStart = async (
+    request: EdgeSwapRequestPlugin
+  ): Promise<string | undefined> => {
+    const { fromTokenId, fromWallet } = request
+    try {
+      const response = await fetchRatesV3(fetchCors, 'v3/rates', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetFiat: 'USD',
+          crypto: [
+            {
+              isoDate: new Date().toISOString(),
+              asset: {
+                pluginId: fromWallet.currencyInfo.pluginId,
+                tokenId: fromTokenId
+              }
+            }
+          ],
+          fiat: []
+        })
+      })
+      if (!response.ok) {
+        throw new Error(`${response.status} ${await response.text()}`)
+      }
+      const { rate } = asV3RatesParams(await response.json()).crypto[0]
+      if (rate == null || rate === 0) throw new Error('no rate')
+
+      const amount = div('300', rate.toString(), 20)
+      return round(denominationToNative(fromWallet, amount, fromTokenId), 0)
+    } catch (error: unknown) {
+      log('Rango limit search has no exchange rate:', String(error))
+    }
+  }
+
+  /**
+   * Rango gives the same answer for an amount outside its limits and for a pair
+   * it cannot route, so quotes at other amounts tell them apart. Returns if the
+   * quotes do not settle it.
+   */
+  const throwLimitError = async (
+    request: EdgeSwapRequestPlugin,
+    swapParameters: QueryParams,
+    resultType: 'NO_ROUTE' | 'INPUT_LIMIT_ISSUE'
+  ): Promise<void> => {
+    const { nativeAmount } = request
+    const startingNativeAmount = await getSearchStart(request)
+
+    // Quotes do not build a transaction, unlike the swap endpoint
+    let quoteCount = 0
+    const quoteTester = async (testNativeAmount: string): Promise<boolean> => {
+      quoteCount++
+      const params = makeQueryParams({
+        ...swapParameters,
+        amount: testNativeAmount
+      })
+      const response = await fetchWaterfall(
+        fetchCors,
+        rangoServers,
+        `basic/quote?${params}`,
+        { headers }
+      )
+      if (!response.ok) {
+        const text = await response.text()
+        throw new Error(
+          `Rango could not quote other amounts: ${response.status} ${text}`
+        )
+      }
+      return (await readReply(response, asQuoteResponse)).resultType === 'OK'
+    }
+
+    const workingAmount = await findMinimumSwapAmount({
+      startingNativeAmount: startingNativeAmount ?? nativeAmount,
+      failedNativeAmount: nativeAmount,
+      expandIterations: MINIMUM_SEARCH_AMOUNTS,
+      quoteTester
+    })
+    log(
+      `Rango limit search: ${resultType} at ${nativeAmount}, ${quoteCount} quotes, working amount ${String(
+        workingAmount
+      )}`
+    )
+
+    if (workingAmount != null) {
+      throw gt(workingAmount, nativeAmount)
+        ? new SwapBelowLimitError(swapInfo, workingAmount, 'from')
+        : new SwapAboveLimitError(swapInfo, undefined, 'from')
+    }
+    if (resultType === 'INPUT_LIMIT_ISSUE') {
+      throw new SwapBelowLimitError(swapInfo, undefined, 'from')
+    }
+    // Without a rate, the search only covers amounts near the requested one
+    if (startingNativeAmount != null) {
+      throw new SwapCurrencyError(swapInfo, request)
+    }
+  }
 
   const fetchSwapQuoteInner = async (
     request: EdgeSwapRequestPlugin
@@ -608,154 +729,24 @@ export function makeRangoPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       throw new Error(`Rango could not fetch quote: ${responseText}`)
     }
 
-    const swapResponseJson = await swapResponse.json()
-    log(`Rango swap response:`, swapResponseJson)
-    const swap = asSwapResponse(swapResponseJson)
+    const swap = await readReply(swapResponse, asSwapResponse)
     const { route, tx } = swap
+    log(`Rango swap response: ${swap.resultType}, id=${String(swap.requestId)}`)
 
     if (swap.resultType !== 'OK') {
-      // Try to handle failed result
+      // Rango only quotes the amount being sold, so every limit is a 'from' one
+      const { min, max } = route?.amountRestriction ?? {}
+      if (max != null && gte(nativeAmount, max)) {
+        throw new SwapAboveLimitError(swapInfo, max, 'from')
+      }
+      if (min != null && lte(nativeAmount, min)) {
+        throw new SwapBelowLimitError(swapInfo, min, 'from')
+      }
       if (
         swap.resultType === 'NO_ROUTE' ||
-        swap.resultType === 'INPUT_LIMIT_ISSUE' ||
-        (swap.error?.includes('Your input amount might be too low!') ?? false)
+        swap.resultType === 'INPUT_LIMIT_ISSUE'
       ) {
-        const amountRestriction = swap.route?.amountRestriction
-        const fromTo = request.quoteFor === 'to' ? 'to' : 'from'
-
-        if (amountRestriction == null) {
-          // Try to find the actual minimum using binary search
-          log(
-            `Amount appears too low (${
-              swap.error ?? 'unknown error'
-            }), attempting binary search for minimum`
-          )
-
-          // For Rango, we're always searching for minimum 'from' amount since it only supports 'from' quotes
-          const searchWallet = fromWallet
-          const searchTokenId = request.fromTokenId
-
-          // Create a quote tester function that varies the from amount
-          const quoteTester = async (
-            testNativeAmount: string
-          ): Promise<boolean> => {
-            try {
-              const testSwapParameters = {
-                ...swapParameters,
-                amount: testNativeAmount
-              }
-              const testParams = makeQueryParams(testSwapParameters)
-              const testResponse = await fetchWaterfall(
-                fetchCors,
-                rangoServers,
-                `basic/swap?${testParams}`,
-                { headers }
-              )
-
-              if (testResponse.ok) {
-                const testJson = await testResponse.json()
-                const testSwap = asSwapResponse(testJson)
-                return testSwap.resultType === 'OK'
-              }
-              return false
-            } catch (e) {
-              return false
-            }
-          }
-
-          // Seed the search at ~$300 USD equivalent in native units when possible
-          let startingNativeAmount: string | undefined
-          try {
-            // Determine multiplier for native units
-            const { currencyInfo } = searchWallet
-            let multiplier: string
-            if (searchTokenId == null) {
-              multiplier = currencyInfo.denominations[0].multiplier
-            } else {
-              const token = searchWallet.currencyConfig.allTokens[searchTokenId]
-              if (token == null) throw new Error('token not found')
-              multiplier = token.denominations[0].multiplier
-            }
-
-            // Determine currency code for rate lookup
-            const searchCurrencyCode =
-              searchTokenId == null
-                ? searchWallet.currencyInfo.currencyCode
-                : searchWallet.currencyConfig.allTokens[searchTokenId]
-                    ?.currencyCode
-
-            if (searchCurrencyCode != null) {
-              let exchangeRate: string | undefined
-              try {
-                const v3Body = {
-                  targetFiat: 'USD',
-                  crypto: [
-                    {
-                      isoDate: new Date().toISOString(),
-                      asset: {
-                        pluginId: searchWallet.currencyInfo.pluginId,
-                        tokenId: searchTokenId
-                      }
-                    }
-                  ],
-                  fiat: []
-                }
-                const v3Response = await fetchRatesV3(fetchCors, 'v3/rates', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify(v3Body)
-                })
-                if (v3Response.ok) {
-                  const v3Json = await v3Response.json()
-                  const v3 = asV3RatesParams(v3Json)
-                  const v3Rate = v3.crypto?.[0]?.rate
-                  if (v3Rate != null) exchangeRate = v3Rate.toString()
-                }
-              } catch (e) {
-                log.warn(
-                  'rango: Error getting exchange rate for minimum lookup: ',
-                  JSON.stringify(e)
-                )
-              }
-
-              if (exchangeRate != null && exchangeRate !== '0') {
-                const startingExchangeAmount = div('300', exchangeRate, 20)
-                startingNativeAmount = round(
-                  mul(startingExchangeAmount, multiplier),
-                  0
-                )
-              }
-            }
-          } catch (e) {
-            log.warn(
-              'rango: Error during swap minimum binary search: ',
-              JSON.stringify(e)
-            )
-          }
-
-          // Find minimum using exponential + binary search in native units
-          const foundMinimum: string | undefined =
-            startingNativeAmount == null
-              ? undefined
-              : await findMinimumSwapAmount({
-                  startingNativeAmount,
-                  quoteTester
-                })
-
-          if (foundMinimum != null) {
-            throw new SwapBelowLimitError(swapInfo, foundMinimum, fromTo)
-          }
-
-          // Assume null amountRestrictions means below limit
-          throw new SwapBelowLimitError(swapInfo, undefined, fromTo)
-        }
-        const { min, max } = amountRestriction
-
-        if (gte(nativeAmount, max)) {
-          throw new SwapAboveLimitError(swapInfo, max, fromTo)
-        } else if (lte(nativeAmount, min)) {
-          throw new SwapBelowLimitError(swapInfo, min, fromTo)
-        }
+        await throwLimitError(request, swapParameters, swap.resultType)
       }
       throw new Error(
         `Rango could not proceed with the exchange: ${swap.resultType} ${
@@ -1110,40 +1101,37 @@ export function makeRangoPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
             nativeAmount: balance,
             quoteFor: 'from' as const
           }
-          try {
-            const probeOrder = await fetchSwapQuoteInner(probeRequest)
-            if ('makeTxParams' in probeOrder) {
-              const txData = (probeOrder as any).makeTxParams?.txData
-              if (typeof txData === 'string' && txData.length > 0) {
-                try {
-                  const data = JSON.parse(txData)
-                  const feeAmt: string | undefined =
-                    data?.fee?.amount?.[0]?.amount
-                  if (feeAmt != null) {
-                    const maxAmount = sub(balance, feeAmt)
-                    newRequest = {
-                      ...request,
-                      nativeAmount: maxAmount,
-                      quoteFor: 'from'
-                    }
-                  } else {
-                    newRequest = probeRequest
+          // A provider or limit error at the full balance ends the quote
+          const probeOrder = await fetchSwapQuoteInner(probeRequest)
+          if ('makeTxParams' in probeOrder) {
+            const txData = (probeOrder as any).makeTxParams?.txData
+            if (typeof txData === 'string' && txData.length > 0) {
+              try {
+                const data = JSON.parse(txData)
+                const feeAmt: string | undefined =
+                  data?.fee?.amount?.[0]?.amount
+                if (feeAmt != null) {
+                  const maxAmount = sub(balance, feeAmt)
+                  newRequest = {
+                    ...request,
+                    nativeAmount: maxAmount,
+                    quoteFor: 'from'
                   }
-                } catch {
+                } else {
                   newRequest = probeRequest
                 }
-              } else {
+              } catch {
                 newRequest = probeRequest
               }
             } else {
-              // For spendInfo-based paths, use generic helper
-              newRequest = await getMaxSwappable(
-                async r => await fetchSwapQuoteInner(r),
-                request
-              )
+              newRequest = probeRequest
             }
-          } catch {
-            newRequest = probeRequest
+          } else {
+            // For spendInfo-based paths, use generic helper
+            newRequest = await getMaxSwappable(
+              async r => await fetchSwapQuoteInner(r),
+              request
+            )
           }
         }
       }

@@ -14,6 +14,7 @@ Use **npm** (this repo moved off yarn), and **mocha**, not jest.
 |---|---|
 | `npm run verify` | Full check: `prepare`, `lint`, `types` (tsc), `test`. Run before every PR |
 | `npm test` | `nyc mocha 'test/**/*.test.ts'` |
+| `npm run nettest` | Live contract tests, `test/**/*.nettest.ts`. Need the network and the keys named in each file |
 | `npm run types` | `tsc --noEmit` |
 | `npm run fix` | `eslint --fix` (includes Prettier) |
 | `npm run prepare` | Rebuilds `lib/` + the webpack bundle. Required before `edge-react-gui` can pick up a change |

@@ -33,6 +33,7 @@
     "fix": "eslint . --fix",
     "lint": "eslint .",
     "node": "sucrase -d ./lib -q -t imports,typescript ./src",
+    "nettest": "nyc mocha --config .nettest.mocharc.json",
     "precommit": "lint-staged && npm-run-all types test",
     "prepare": "husky install && npm-run-all clean node types webpack",
     "start": "webpack serve",
