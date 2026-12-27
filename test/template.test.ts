@@ -151,6 +151,8 @@ interface FakeIoOpts {
   orderExtra?: Record<string, unknown>
   /** When set, the quote endpoint answers with this structured error body. */
   quoteErrors?: unknown[]
+  /** The HTTP status `quoteErrors` arrives with. */
+  errorStatus?: number
   /** Records `<endpoint> <json body>` for every request the plugin sends. */
   requestLog?: string[]
 }
@@ -167,6 +169,7 @@ const makeFakeIo = (opts: FakeIoOpts = {}): { fetch: Function } => {
   const {
     orderExtra = {},
     quoteErrors,
+    errorStatus = 200,
     quoteExtra = {},
     requestLog = []
   } = opts
@@ -202,9 +205,11 @@ const makeFakeIo = (opts: FakeIoOpts = {}): { fetch: Function } => {
         }
       }
 
+      const status =
+        endpoint === 'getQuote' && quoteErrors != null ? errorStatus : 200
       return {
-        ok: true,
-        status: 200,
+        ok: status === 200,
+        status,
         json: async () => body,
         text: async () => JSON.stringify(body)
       }
@@ -496,24 +501,30 @@ describe('template limits', function () {
   it('keeps a limit error that names no bound', async function () {
     // Regression shape: requiring the bound fails the cleaner, and a
     // below-limit amount then surfaces as an unreadable response.
-    const plugin = makePlugin({ quoteErrors: [{ code: 'BELOW_LIMIT' }] })
+    // The codes have to survive an HTTP error status as well:
+    for (const errorStatus of [200, 400]) {
+      const plugin = makePlugin({
+        quoteErrors: [{ code: 'BELOW_LIMIT' }],
+        errorStatus
+      })
 
-    await assertRejects(
-      async () =>
-        await plugin.fetchSwapQuote(
-          {
-            fromWallet: makeEthWallet(new Map([[null, ETH_BALANCE]])),
-            fromTokenId: null,
-            toWallet: makeXrpWallet(),
-            toTokenId: null,
-            nativeAmount: '10000000000000000',
-            quoteFor: 'from'
-          },
-          undefined,
-          { infoPayload: {} }
-        ),
-      'SwapBelowLimitError'
-    )
+      await assertRejects(
+        async () =>
+          await plugin.fetchSwapQuote(
+            {
+              fromWallet: makeEthWallet(new Map([[null, ETH_BALANCE]])),
+              fromTokenId: null,
+              toWallet: makeXrpWallet(),
+              toTokenId: null,
+              nativeAmount: '10000000000000000',
+              quoteFor: 'from'
+            },
+            undefined,
+            { infoPayload: {} }
+          ),
+        'SwapBelowLimitError'
+      )
+    }
   })
 
   it('ranks multiple errors by priority, not array order', async function () {
@@ -550,17 +561,15 @@ describe('template limits', function () {
       'SwapCurrencyError'
     )
   })
-})
 
-describe('template trust boundary', function () {
-  it('rejects a source amount above the requested amount', async function () {
-    // Regression shape: the provider's amount becomes a SIGNED SPEND, so an
-    // inflated response can move more of the source asset than was quoted.
+  it('reads a known error listed beside an unknown one', async function () {
+    // Regression shape: a cleaner that lists every code rejects the whole reply
+    // on the first new one, and the limit never reaches the user.
     const plugin = makePlugin({
-      orderExtra: { sourceAmount: '0.9' } // request below asks for 0.5
+      quoteErrors: [{ code: 'BRAND_NEW_CODE' }, { code: 'BELOW_LIMIT' }]
     })
 
-    const error = await captureRejection(
+    await assertRejects(
       async () =>
         await plugin.fetchSwapQuote(
           {
@@ -568,15 +577,74 @@ describe('template trust boundary', function () {
             fromTokenId: null,
             toWallet: makeXrpWallet(),
             toTokenId: null,
-            nativeAmount: '500000000000000000', // 0.5 ETH
+            nativeAmount: '10000000000000000',
             quoteFor: 'from'
           },
           undefined,
           { infoPayload: {} }
-        )
+        ),
+      'SwapBelowLimitError'
     )
+  })
+})
 
-    assert.include(error.message, 'above the requested amount')
+describe('template trust boundary', function () {
+  it('rejects a source amount other than the requested amount', async function () {
+    // Regression shape: the provider's amount becomes a SIGNED SPEND, so an
+    // inflated response can move more of the source asset than was quoted, and
+    // a smaller one is an order for some other swap.
+    for (const sourceAmount of ['0.9', '0.4']) {
+      const plugin = makePlugin({
+        orderExtra: { sourceAmount } // request below asks for 0.5
+      })
+
+      const error = await captureRejection(
+        async () =>
+          await plugin.fetchSwapQuote(
+            {
+              fromWallet: makeEthWallet(new Map([[null, ETH_BALANCE]])),
+              fromTokenId: null,
+              toWallet: makeXrpWallet(),
+              toTokenId: null,
+              nativeAmount: '500000000000000000', // 0.5 ETH
+              quoteFor: 'from'
+            },
+            undefined,
+            { infoPayload: {} }
+          )
+      )
+
+      assert.include(error.message, 'Template returned a source amount of')
+    }
+  })
+
+  it('holds a reverse order to its quote and the requested amount', async function () {
+    const fetchReverse = async (
+      orderExtra: Record<string, unknown>
+    ): Promise<unknown> =>
+      await makePlugin({ orderExtra }).fetchSwapQuote(
+        {
+          fromWallet: makeEthWallet(new Map([[null, ETH_BALANCE]])),
+          fromTokenId: null,
+          toWallet: makeXrpWallet(),
+          toTokenId: null,
+          nativeAmount: '1200000000', // 1200 XRP, quoted at 0.5 ETH
+          quoteFor: 'to'
+        },
+        undefined,
+        { infoPayload: {} }
+      )
+    await fetchReverse({})
+
+    const source = await captureRejection(
+      async () => await fetchReverse({ sourceAmount: '0.9' })
+    )
+    assert.include(source.message, 'Template returned a source amount of')
+
+    const payout = await captureRejection(
+      async () => await fetchReverse({ destinationAmount: '1100' })
+    )
+    assert.include(payout.message, 'Template returned a receive amount of')
   })
 
   it('builds the order URI from the plugin constant', async function () {
@@ -711,6 +779,69 @@ describe('template guards', function () {
     for (const entry of requestLog) {
       assert.include(entry, '"destinationAddress":"t1clear"')
     }
+  })
+
+  it('refunds a Zcash wallet at its transparent address', async function () {
+    const requestLog: string[] = []
+    const plugin = makePlugin({ requestLog })
+
+    await plugin.fetchSwapQuote(
+      {
+        fromWallet: makeFakeWallet({
+          pluginId: 'zcash',
+          currencyCode: 'ZEC',
+          address: 'u1unified',
+          addresses: [
+            { addressType: 'unifiedAddress', publicAddress: 'u1unified' },
+            { addressType: 'transparentAddress', publicAddress: 't1clear' }
+          ],
+          multiplier: '100000000'
+        }),
+        fromTokenId: null,
+        toWallet: makeXrpWallet(),
+        toTokenId: null,
+        nativeAmount: '50000000',
+        quoteFor: 'from'
+      },
+      undefined,
+      { infoPayload: {} }
+    )
+
+    assert.lengthOf(requestLog, 2)
+    for (const entry of requestLog) {
+      assert.include(entry, '"refundAddress":"t1clear"')
+    }
+  })
+
+  it('rejects an EVM testnet before any network call', async function () {
+    // Regression shape: a rule that covers every wallet with a chain id quotes
+    // a worthless testnet coin as the real one.
+    const requestLog: string[] = []
+    const plugin = makePlugin({ requestLog })
+
+    await assertRejects(
+      async () =>
+        await plugin.fetchSwapQuote(
+          {
+            fromWallet: makeFakeWallet({
+              pluginId: 'sepolia',
+              currencyCode: 'ETH',
+              address: ETH_ADDRESS,
+              multiplier: ETH_MULTIPLIER,
+              evmChainId: 11155111
+            }),
+            fromTokenId: null,
+            toWallet: makeXrpWallet(),
+            toTokenId: null,
+            nativeAmount: '500000000000000000',
+            quoteFor: 'from'
+          },
+          undefined,
+          { infoPayload: {} }
+        ),
+      'SwapCurrencyError'
+    )
+    assert.lengthOf(requestLog, 0)
   })
 
   it('rejects a same-asset swap before any network call', async function () {

@@ -106,6 +106,8 @@ interface FakeIoLog {
   uris: string[]
   /** Parsed request bodies sent to the create endpoint. */
   createBodies: Array<Record<string, any>>
+  /** What the plugin logged, with warnings marked. */
+  lines: string[]
 }
 
 /**
@@ -203,15 +205,29 @@ const makeFakeIo = (
 const makePlugin = (
   log: FakeIoLog,
   createError: CreateError = null,
-  emptyCoins: boolean = false
+  emptyCoins: boolean = false,
+  io: { fetchCors: Function } = makeFakeIo(log, createError, emptyCoins)
 ): EdgeSwapPlugin =>
   makeSwapterPlugin(({
-    io: makeFakeIo(log, createError, emptyCoins),
+    io,
     initOptions: { apiKey: 'test-key' },
-    log: { warn() {} }
+    log: Object.assign(
+      (...args: unknown[]) => {
+        log.lines.push(args.map(String).join(' '))
+      },
+      {
+        warn: (...args: unknown[]) => {
+          log.lines.push(`warn ${args.map(String).join(' ')}`)
+        }
+      }
+    )
   } as unknown) as EdgeCorePluginOptions)
 
-const makeLog = (): FakeIoLog => ({ uris: [], createBodies: [] })
+const makeLog = (): FakeIoLog => ({
+  uris: [],
+  createBodies: [],
+  lines: []
+})
 
 const makeEthWallet = (
   balanceMap?: Map<string | null, string>,
@@ -380,6 +396,63 @@ describe('swapter', function () {
     )
     assert.lengthOf(floatLog.createBodies, 2)
     assert.equal(countRangeCalls(floatLog), 1)
+  })
+
+  it('declines a reverse quote without creating an order', async function () {
+    const log = makeLog()
+    const error = await expectError(
+      fetchQuote(
+        makePlugin(log),
+        makeRequest(IN_RANGE_NATIVE, { quoteFor: 'to' })
+      )
+    )
+    assert.equal(error.name, 'SwapCurrencyError')
+    assert.lengthOf(log.createBodies, 0)
+  })
+
+  it('warns once while the asset list cannot be refreshed', async function () {
+    const log = makeLog()
+    const io = makeFakeIo(log)
+    const emptyIo = makeFakeIo(log, null, true)
+    let isDown = false
+    const fetchCors = (uri: string, opts: object): unknown =>
+      (isDown ? emptyIo : io).fetchCors(uri, opts)
+    const plugin = makePlugin(log, null, false, { fetchCors })
+
+    const realNow = Date.now
+    const start = realNow()
+    let hours = 0
+    Date.now = () => start + hours * 60 * 60 * 1000
+    try {
+      await fetchQuote(plugin, makeRequest(IN_RANGE_NATIVE))
+      assert.deepEqual(log.lines, [])
+
+      // The old list keeps quotes working through the outage:
+      hours = 100
+      isDown = true
+      await fetchQuote(plugin, makeRequest(IN_RANGE_NATIVE))
+      await fetchQuote(plugin, makeRequest(IN_RANGE_NATIVE))
+      assert.lengthOf(log.lines, 1)
+      assert.include(log.lines[0], 'warn Swapter: Error updating')
+
+      isDown = false
+      await fetchQuote(plugin, makeRequest(IN_RANGE_NATIVE))
+      assert.lengthOf(log.lines, 2)
+      assert.include(log.lines[1], 'updated again')
+    } finally {
+      Date.now = realNow
+    }
+  })
+
+  it('shares one asset list refresh between overlapping quotes', async function () {
+    const log = makeLog()
+    const plugin = makePlugin(log)
+    await Promise.all([
+      fetchQuote(plugin, makeRequest(IN_RANGE_NATIVE)),
+      fetchQuote(plugin, makeRequest(IN_RANGE_NATIVE))
+    ])
+    const refreshes = log.uris.filter(uri => uri.endsWith('/data/coins'))
+    assert.lengthOf(refreshes, 1)
   })
 
   it('maps the create above-maximum code to an above-limit error', async function () {

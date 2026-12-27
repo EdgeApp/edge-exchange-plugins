@@ -54,6 +54,7 @@ import {
   memoType,
   nativeToDenomination,
   promiseWithTimeout,
+  PROVIDER_TIMEOUT_MS,
   snooze
 } from '../../util/utils'
 import { getUnifiedTransparentAddress } from '../../util/zcashUnifiedAddress'
@@ -527,11 +528,10 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     validUntilMs?: number
   ): Promise<EdgeFetchResponse> {
     for (let attempt = 0; ; ++attempt) {
-      const response = await fetchCors(uri + path, {
-        ...init,
-        headers,
-        corsBypass
-      })
+      const response = await promiseWithTimeout(
+        fetchCors(uri + path, { ...init, headers, corsBypass }),
+        PROVIDER_TIMEOUT_MS
+      )
       if (response.status !== 429) return response
 
       const text = await response.text()

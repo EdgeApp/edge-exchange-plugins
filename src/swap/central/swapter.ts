@@ -27,7 +27,6 @@ import {
   checkInvalidTokenIds,
   checkWhitelistedMainnetCodes,
   CurrencyPluginIdSwapChainCodeMap,
-  denominationToNative,
   EdgeIdSwapIdMap,
   ensureInFuture,
   getChainAndTokenCodes,
@@ -35,10 +34,16 @@ import {
   InvalidTokenIds,
   makeSwapPluginQuote,
   mapToRecord,
-  nativeToDenomination,
   SwapOrder
 } from '../../util/swapHelpers'
-import { convertRequest, getAddress, memoType } from '../../util/utils'
+import {
+  convertRequest,
+  denominationToNative,
+  fetchProvider,
+  getAddress,
+  memoType,
+  nativeToDenomination
+} from '../../util/utils'
 import { asNumberString, EdgeSwapRequestPlugin, StringMap } from '../types'
 import { asOptionalBlank } from './changenow'
 
@@ -295,6 +300,9 @@ export function makeSwapterPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
   // test) can no longer inherit a map the first one stamped.
   let chainCodeTickerMap: ChainCodeTickerMap = new Map()
   let lastUpdated = 0
+  // True from the first failed refresh until one succeeds:
+  let isAssetListStale = false
+  let assetListRefresh: Promise<void> | undefined
   const { fetchCors = io.fetch } = io
   const initOptions = asInitOptions(opts.initOptions)
 
@@ -320,18 +328,24 @@ export function makeSwapterPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
   async function fetchSupportedAssets(): Promise<void> {
     if (lastUpdated > Date.now() - ASSET_CACHE_MS) return
 
+    // Quotes that overlap share one refresh:
+    assetListRefresh ??= refreshSupportedAssets().finally(() => {
+      assetListRefresh = undefined
+    })
+    await assetListRefresh
+  }
+
+  async function refreshSupportedAssets(): Promise<void> {
     try {
-      const response = await fetchCors(apiBaseUrl + '/data/coins', {
-        headers: publicHeaders
-      })
+      const response = await fetchProvider(
+        'Swapter coins',
+        fetchCors,
+        apiBaseUrl + '/data/coins',
+        { headers: publicHeaders }
+      )
+      if (!response.ok) throw new Error(response.text)
 
-      if (!response.ok) {
-        const message = await response.text()
-        throw new Error(message)
-      }
-
-      const json = await response.json()
-      const { assets } = asSwapterAssetsResponse(json)
+      const { assets } = asJSON(asSwapterAssetsResponse)(response.text)
 
       const chaincodeArray = Object.values(MAINNET_CODE_TRANSCRIPTION)
       const out: ChainCodeTickerMap = new Map()
@@ -363,14 +377,19 @@ export function makeSwapterPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       // whose networks no longer intersect this mapping) would otherwise be
       // cached for the full TTL, and every token quote in that hour would fail
       // as an unsupported pair rather than retrying.
-      if (out.size > 0) {
-        chainCodeTickerMap = out
-        lastUpdated = Date.now()
-      } else {
-        log.warn('Swapter: /data/coins returned no usable assets')
+      if (out.size === 0) {
+        throw new Error('/data/coins returned no usable assets')
       }
+      chainCodeTickerMap = out
+      lastUpdated = Date.now()
+      if (isAssetListStale) log('Swapter: supported assets updated again')
+      isAssetListStale = false
     } catch (e: unknown) {
-      log.warn('Swapter: Error updating supported assets', e)
+      // Every quote retries a failed refresh, so only the first one warns:
+      if (!isAssetListStale) {
+        log.warn('Swapter: Error updating supported assets', e)
+      }
+      isAssetListStale = true
     }
   }
 
@@ -454,7 +473,9 @@ export function makeSwapterPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       getAddress(toWallet, addressTypeMap[toWallet.currencyInfo.pluginId])
     ])
 
-    const depositRangeResponse = await fetchCors(
+    const depositRangeResponse = await fetchProvider(
+      'Swapter deposit range',
+      fetchCors,
       apiBaseUrl + DEPOSIT_RANGE_PATH,
       {
         headers,
@@ -473,17 +494,13 @@ export function makeSwapterPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     )
 
     if (!depositRangeResponse.ok) {
-      const text = await depositRangeResponse.text()
-      throw swapterError(
-        'deposit range',
-        depositRangeResponse.status,
-        text,
-        request
-      )
+      const { status, text } = depositRangeResponse
+      throw swapterError('deposit range', status, text, request)
     }
 
-    const depositRangeJson = await depositRangeResponse.json()
-    const { min, max } = asSwapterDepositRangeResponse(depositRangeJson)
+    const { min, max } = asJSON(asSwapterDepositRangeResponse)(
+      depositRangeResponse.text
+    )
 
     return { swapterCodes, fromAddress, toAddress, min, max }
   }
@@ -579,39 +596,43 @@ export function makeSwapterPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     const { swapterCodes, fromAddress, toAddress } = pairInfo
     const sourceAmount = getSourceAmount(request, pairInfo, true)
 
-    const response = await fetchCors(apiBaseUrl + CREATE_PATH, {
-      headers,
-      method: 'POST',
-      body: JSON.stringify({
-        info: {
-          type: swapType,
-          refundAddress: fromAddress,
-          userEmail: null
-        },
-        deposit: {
-          coin: swapterCodes.fromCurrencyCode,
-          network: swapterCodes.fromMainnetCode,
-          // Send the exact denomination string. `Number(sourceAmount)` would
-          // round a high-precision amount, making the order's deposit disagree
-          // with the `request.nativeAmount` actually sent below. Swapter's
-          // create endpoint accepts the amount as a string.
-          amount: sourceAmount
-        },
-        withdraw: {
-          coin: swapterCodes.toCurrencyCode,
-          network: swapterCodes.toMainnetCode,
-          address: toAddress,
-          memo: null
-        }
-      })
-    })
+    const response = await fetchProvider(
+      'Swapter create',
+      fetchCors,
+      apiBaseUrl + CREATE_PATH,
+      {
+        headers,
+        method: 'POST',
+        body: JSON.stringify({
+          info: {
+            type: swapType,
+            refundAddress: fromAddress,
+            userEmail: null
+          },
+          deposit: {
+            coin: swapterCodes.fromCurrencyCode,
+            network: swapterCodes.fromMainnetCode,
+            // Send the exact denomination string. `Number(sourceAmount)` would
+            // round a high-precision amount, making the order's deposit disagree
+            // with the `request.nativeAmount` actually sent below. Swapter's
+            // create endpoint accepts the amount as a string.
+            amount: sourceAmount
+          },
+          withdraw: {
+            coin: swapterCodes.toCurrencyCode,
+            network: swapterCodes.toMainnetCode,
+            address: toAddress,
+            memo: null
+          }
+        })
+      }
+    )
 
     if (!response.ok) {
-      const text = await response.text()
       const error = swapterError(
         'create',
         response.status,
-        text,
+        response.text,
         request,
         logCreateError
       )
@@ -625,13 +646,12 @@ export function makeSwapterPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       if (isPairLevelError(error)) throw error
       throw new SwapterCreateRejected(error)
     }
-    const responseJson = await response.json()
 
     let quoteReply
     try {
-      quoteReply = asSwapterCreateResponse(responseJson)
+      quoteReply = asJSON(asSwapterCreateResponse)(response.text)
     } catch (error: unknown) {
-      log.warn('Unexpected Swapter API response:', JSON.stringify(responseJson))
+      log.warn('Unexpected Swapter API response:', response.text)
       throw error
     }
 

@@ -170,7 +170,7 @@ plugin defect.
 ```typescript
 import { floor } from 'biggystring'
 
-import { denominationToNative, nativeToDenomination } from '../../util/swapHelpers'
+import { denominationToNative, nativeToDenomination } from '../../util/utils'
 
 // To API
 const apiAmount = nativeToDenomination(wallet, nativeAmount, tokenId)
@@ -234,14 +234,15 @@ Each rule below comes from a shipped defect:
 Define cleaners:
 
 ```typescript
-import { asArray, asObject, asOptional, asString, asValue } from 'cleaners'
+import { asArray, asObject, asOptional, asString } from 'cleaners'
 
 import { asNumberString } from '../types'
 
 const asErrorResponse = asObject({
   errors: asArray(
     asObject({
-      code: asValue('REGION_UNSUPPORTED', 'CURRENCY_UNSUPPORTED', 'BELOW_LIMIT', 'ABOVE_LIMIT'),
+      // Any string: an unlisted code must not hide the known errors next to it.
+      code: asString,
       message: asOptional(asString),
       // Optional: a limit error without its bound is still a limit error.
       sourceLimitAmount: asOptional(asNumberString),
@@ -257,7 +258,7 @@ Handle errors in priority order:
 import { ceil, floor } from 'biggystring'
 import { SwapAboveLimitError, SwapBelowLimitError, SwapCurrencyError, SwapPermissionError } from 'edge-core-js/types'
 
-import { denominationToNative } from '../../util/swapHelpers'
+import { denominationToNative } from '../../util/utils'
 
 if ('errors' in quoteReply) {
   // Throw errors in order of highest priority
@@ -345,13 +346,18 @@ These fields are decisions, not boilerplate:
 #### Bound provider amounts before signing
 
 `fromNativeAmount` comes from the provider's response and is about to become a
-signed spend, so bound it by what the user requested:
+signed spend, so it has to be the amount the user requested:
 
 ```typescript
-if (request.quoteFor === 'from' && gt(fromNativeAmount, request.nativeAmount)) {
-  throw new Error('Provider returned a source amount above the requested amount')
+if (request.quoteFor === 'from' && !eq(fromNativeAmount, request.nativeAmount)) {
+  throw new Error(
+    `Provider returned a source amount of ${fromNativeAmount} for a request of ${request.nativeAmount}`
+  )
 }
 ```
+
+A larger amount spends more than the user agreed to, and a smaller one is an
+order for a different swap.
 
 Bound **every** field the spend path consumes, not only the most obvious one: on
 a DeFi route that includes the token-approval amount and any native value on the
@@ -359,8 +365,9 @@ transaction. Compare each against a value in **its own units**: a native fee in
 wei compared against a token amount in token base units falsely rejects valid
 quotes.
 
-Only a `from` quote pins the source amount locally. On a reverse (`to`) quote the
-user pinned the receive amount, so there is nothing local to bound against.
+On a reverse (`to`) quote the user pinned the receive amount instead. Compare the
+order's receive amount with the request, and its source amount with the quote the
+order was created from.
 
 ### Step 8: API response validation
 

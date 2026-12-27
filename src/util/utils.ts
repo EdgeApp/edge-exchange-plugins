@@ -17,14 +17,58 @@ export interface QueryParams {
   [key: string]: string | number | boolean | null
 }
 
+/**
+ * How long a provider gets to answer one quote or order call. A provider that
+ * never answers must fail its own quote, not hold up the whole request.
+ */
+export const PROVIDER_TIMEOUT_MS = 30000
+
 export const promiseWithTimeout = async <T>(
   promise: Promise<T>,
   timeoutMs: number = 5000
 ): Promise<T> => {
   return await new Promise((resolve, reject) => {
-    promise.then(v => resolve(v)).catch(e => reject(e))
-    setTimeout(() => reject(new Error('PROMISE_TIMEOUT')), timeoutMs)
+    const timer = setTimeout(
+      () => reject(new Error('PROMISE_TIMEOUT')),
+      timeoutMs
+    )
+    promise.then(resolve, reject).finally(() => clearTimeout(timer))
   })
+}
+
+export interface ProviderReply {
+  ok: boolean
+  status: number
+  text: string
+}
+
+/**
+ * Makes one provider call and reads its body, all within
+ * `PROVIDER_TIMEOUT_MS`. A provider can also stall after sending its headers,
+ * so the body counts against the same limit. The `callName`, such as
+ * "NYM quote", names the call in the timeout error, which core logs.
+ */
+export const fetchProvider = async (
+  callName: string,
+  fetch: EdgeFetchFunction,
+  uri: string,
+  init?: EdgeFetchOptions
+): Promise<ProviderReply> => {
+  const readReply = async (): Promise<ProviderReply> => {
+    const response = await fetch(uri, init)
+    const text = await response.text()
+    return { ok: response.ok, status: response.status, text }
+  }
+  return await promiseWithTimeout(readReply(), PROVIDER_TIMEOUT_MS).catch(
+    (error: unknown) => {
+      if (error instanceof Error && error.message === 'PROMISE_TIMEOUT') {
+        throw new Error(
+          `${callName} timed out after ${PROVIDER_TIMEOUT_MS / 1000} seconds`
+        )
+      }
+      throw error
+    }
+  )
 }
 
 //

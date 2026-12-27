@@ -1,13 +1,14 @@
-import { ceil, floor, gt, lt } from 'biggystring'
+import { ceil, eq, floor, gt, lt } from 'biggystring'
 import {
   asArray,
   asBoolean,
   asDate,
   asEither,
+  asJSON,
+  asMaybe,
   asObject,
   asOptional,
-  asString,
-  asValue
+  asString
 } from 'cleaners'
 import {
   EdgeCorePluginOptions,
@@ -29,17 +30,23 @@ import { template as templateMapping } from '../../mappings/template'
 import { EdgeCurrencyPluginId } from '../../util/edgeCurrencyPluginIds'
 import {
   checkInvalidTokenIds,
+  checkWhitelistedMainnetCodes,
   CurrencyPluginIdSwapChainCodeMap,
-  denominationToNative,
   ensureInFuture,
   getContractAddresses,
   getMaxSwappable,
   makeSwapPluginQuote,
   mapToRecord,
-  nativeToDenomination,
   SwapOrder
 } from '../../util/swapHelpers'
-import { convertRequest, getAddress, memoType } from '../../util/utils'
+import {
+  convertRequest,
+  denominationToNative,
+  fetchProvider,
+  getAddress,
+  memoType,
+  nativeToDenomination
+} from '../../util/utils'
 import { asNumberString, EdgeSwapRequestPlugin, StringMap } from '../types'
 import { asOptionalBlank } from './changenow'
 
@@ -80,12 +87,10 @@ const apiBaseUrl = 'https://api.example.com/api/v1/'
 const asTemplateError = asObject({
   errors: asArray(
     asObject({
-      code: asValue(
-        'REGION_UNSUPPORTED',
-        'CURRENCY_UNSUPPORTED',
-        'BELOW_LIMIT',
-        'ABOVE_LIMIT'
-      ),
+      // Any string, not `asValue` over the codes handled below. One code this
+      // plugin does not know would otherwise fail the whole response and hide
+      // the known errors next to it.
+      code: asString,
       message: asOptional(asString),
       // Present on limit errors, and optional there too. Requiring them would
       // fail the whole response when a provider leaves out the bound. Core's
@@ -182,23 +187,15 @@ type TemplateToQuoteParams = TemplateCommonQuoteParams & {
 
 type TemplateQuoteParams = TemplateFromQuoteParams | TemplateToQuoteParams
 
-const EVM_CHAIN_NETWORK = 'evmChain'
-
 const MAINNET_CODE_TRANSCRIPTION: CurrencyPluginIdSwapChainCodeMap = mapToRecord(
   templateMapping
 )
 
-/**
- * Get the network identifier for a wallet. If the wallet is an EVM chain,
- * returns 'evmChain'. Otherwise, uses the mainnet code transcription.
- */
-const getNetwork = (wallet: EdgeCurrencyWallet): string | null => {
-  const evmChainId = wallet.currencyInfo.evmChainId
-  if (evmChainId != null) return EVM_CHAIN_NETWORK
-  return MAINNET_CODE_TRANSCRIPTION[
+/** Get the provider's network identifier for a wallet. */
+const getNetwork = (wallet: EdgeCurrencyWallet): string | null =>
+  MAINNET_CODE_TRANSCRIPTION[
     wallet.currencyInfo.pluginId as EdgeCurrencyPluginId
   ]
-}
 
 /**
  * Convert a provider's decimal amount into WHOLE native (atomic) units.
@@ -317,26 +314,32 @@ export function makeTemplatePlugin(
     }
     log('quoteParams:', quoteParams)
 
-    const response = await io.fetch(apiBaseUrl + 'getQuote', {
-      headers,
-      method: 'POST',
-      body: JSON.stringify(quoteParams)
-    })
-    if (!response.ok) {
-      const text = await response.text()
-      log.warn('Template API error response:', text)
+    const response = await fetchProvider(
+      'Template getQuote',
+      io.fetch,
+      apiBaseUrl + 'getQuote',
+      {
+        headers,
+        method: 'POST',
+        body: JSON.stringify(quoteParams)
+      }
+    )
+    // A provider can send its error codes with an HTTP error status too. Those
+    // go on to the code handling below, and only an unreadable failure is
+    // reported by its status.
+    if (
+      !response.ok &&
+      asMaybe(asJSON(asTemplateError))(response.text) == null
+    ) {
+      log.warn('Template API error response:', response.text)
       throw new Error(`Template returned error code ${response.status}`)
     }
-    const responseJson = await response.json()
 
     let quoteReply
     try {
-      quoteReply = asTemplateQuoteReply(responseJson)
+      quoteReply = asJSON(asTemplateQuoteReply)(response.text)
     } catch (error: unknown) {
-      log.warn(
-        'Unexpected Template API response:',
-        JSON.stringify(responseJson)
-      )
+      log.warn('Unexpected Template API response:', response.text)
       throw error
     }
 
@@ -497,27 +500,30 @@ export function makeTemplatePlugin(
 
     // Create the order from the quote the provider already holds, so the priced
     // amount cannot drift between the two calls.
-    const orderResponse = await io.fetch(apiBaseUrl + 'createOrder', {
-      headers,
-      method: 'POST',
-      body: JSON.stringify({
-        quoteId: quote.quoteId,
-        refundAddress: fromAddress,
-        destinationAddress: toAddress
-      })
-    })
+    const orderResponse = await fetchProvider(
+      'Template createOrder',
+      io.fetch,
+      apiBaseUrl + 'createOrder',
+      {
+        headers,
+        method: 'POST',
+        body: JSON.stringify({
+          quoteId: quote.quoteId,
+          refundAddress: fromAddress,
+          destinationAddress: toAddress
+        })
+      }
+    )
     if (!orderResponse.ok) {
-      const text = await orderResponse.text()
-      log.warn('Template API error response:', text)
+      log.warn('Template API error response:', orderResponse.text)
       throw new Error(`Template returned error code ${orderResponse.status}`)
     }
-    const orderJson = await orderResponse.json()
 
     let order
     try {
-      order = asTemplateOrder(orderJson)
+      order = asJSON(asTemplateOrder)(orderResponse.text)
     } catch (error: unknown) {
-      log.warn('Unexpected Template API response:', JSON.stringify(orderJson))
+      log.warn('Unexpected Template API response:', orderResponse.text)
       throw error
     }
 
@@ -539,7 +545,7 @@ export function makeTemplatePlugin(
     // TRUST BOUNDARY. `fromNativeAmount` comes from the provider's response and
     // is about to become a SIGNED SPEND, so bound it by what the user actually
     // requested. Without this, a compromised or malformed response can move more
-    // of the source asset than the quote asked for.
+    // of the source asset than the quote asked for, or quietly swap less of it.
     //
     // Bound every field the spend path CONSUMES, not just the one field that is
     // easiest to reach — on a DeFi route that includes any token-approval amount
@@ -547,15 +553,25 @@ export function makeTemplatePlugin(
     // value in ITS OWN units: a native fee in wei must not be compared against a
     // token amount in token base units, or legitimate quotes get rejected.
     //
-    // Only a 'from' quote pins the source amount locally. On a reverse ('to')
-    // quote the user pinned the RECEIVE amount, so the source side is the
-    // provider's to determine and there is nothing local to bound it against.
-    if (
-      request.quoteFor === 'from' &&
-      gt(fromNativeAmount, request.nativeAmount)
-    ) {
+    // A 'from' request pins the source amount. A reverse ('to') request pins the
+    // RECEIVE amount, and the quote being ordered then fixes the source side.
+    const isReverseQuote = request.quoteFor === 'to'
+    const expectedFromAmount = isReverseQuote
+      ? toNativeAmount(
+          fromWallet,
+          quote.sourceAmount,
+          request.fromTokenId,
+          'down'
+        )
+      : request.nativeAmount
+    if (!eq(fromNativeAmount, expectedFromAmount)) {
       throw new Error(
-        'Template returned a source amount above the requested amount'
+        `Template returned a source amount of ${fromNativeAmount} instead of ${expectedFromAmount}`
+      )
+    }
+    if (isReverseQuote && !eq(payoutNativeAmount, request.nativeAmount)) {
+      throw new Error(
+        `Template returned a receive amount of ${payoutNativeAmount} instead of ${request.nativeAmount}`
       )
     }
 
@@ -624,6 +640,14 @@ export function makeTemplatePlugin(
 
     async fetchSwapQuote(req: EdgeSwapRequest): Promise<EdgeSwapQuote> {
       const request = convertRequest(req)
+
+      // Reject a chain the mapping leaves out or sets to null, such as every
+      // testnet, before any provider endpoint is hit:
+      checkWhitelistedMainnetCodes(
+        MAINNET_CODE_TRANSCRIPTION,
+        request,
+        swapInfo
+      )
 
       // Reject blocked assets and same-asset (self) swaps CLIENT-SIDE, before
       // any provider endpoint is hit. This shared helper also carries the

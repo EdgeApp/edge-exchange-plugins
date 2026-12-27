@@ -159,8 +159,8 @@ const makeFakeIo = (
       const body = uri.endsWith('/quote')
         ? {
             quoteId: 'quote-1',
-            sourceAmount: sent.sourceAmount,
-            destinationAmount: '762710000',
+            sourceAmount: sent.sourceAmount ?? '100000000000000000',
+            destinationAmount: sent.destinationAmount ?? '762710000',
             rate: '54.4',
             expiresAt,
             // Wide enough to hold both a token balance and a whole-ETH
@@ -189,12 +189,17 @@ const makeFakeIo = (
 
 const makePlugin = (
   quoteError: QuoteError = null,
-  opts: FakeIoOpts = {}
+  opts: FakeIoOpts = {},
+  warnings: string[] = []
 ): EdgeSwapPlugin =>
   makeNymPlugin(({
     io: makeFakeIo(quoteError, opts),
     initOptions: { apiKey: 'test-key' },
-    log: { warn() {} }
+    log: Object.assign(() => {}, {
+      warn: (...args: unknown[]) => {
+        warnings.push(args.map(String).join(' '))
+      }
+    })
   } as unknown) as EdgeCorePluginOptions)
 
 const makeNymWallet = (): EdgeCurrencyWallet =>
@@ -405,7 +410,8 @@ describe('nym', function () {
   /** Quotes 0.1 ETH to NYM and returns the error the plugin rejected with. */
   const getQuoteError = async (
     quoteError: QuoteError,
-    opts?: FakeIoOpts
+    opts?: FakeIoOpts,
+    warnings?: string[]
   ): Promise<Error & { reason?: string }> => {
     const request: EdgeSwapRequest = {
       fromWallet: makeFakeWallet({
@@ -420,7 +426,7 @@ describe('nym', function () {
       nativeAmount: '100000000000000000',
       quoteFor: 'from'
     }
-    return await makePlugin(quoteError, opts)
+    return await makePlugin(quoteError, opts, warnings)
       .fetchSwapQuote(request, undefined, { infoPayload: {} })
       .then(
         () => assert.fail('expected the quote to fail'),
@@ -447,10 +453,28 @@ describe('nym', function () {
     })
     assert.equal(pair.name, 'SwapCurrencyError')
 
-    const liquidity = await getQuoteError({
-      errors: [{ error: 'InsufficientLiquidity' }]
-    })
+    // Too little liquidity is expected, and an unknown code is not:
+    const warnings: string[] = []
+    const liquidity = await getQuoteError(
+      { errors: [{ error: 'InsufficientLiquidity' }] },
+      undefined,
+      warnings
+    )
     assert.equal(liquidity.name, 'Error')
+    assert.deepEqual(warnings, [])
+    await getQuoteError({ errors: [{ error: 'NewCode' }] }, undefined, warnings)
+    assert.lengthOf(warnings, 1)
+  })
+
+  it('reports an unsupported pair ahead of a limit', async function () {
+    // No amount would make the pair work, whatever order NYM lists these in.
+    const error = await getQuoteError({
+      errors: [
+        { error: 'UnderLimitError', sourceAmountLimit: '200000000000000000' },
+        { error: 'InvalidRequest' }
+      ]
+    })
+    assert.equal(error.name, 'SwapCurrencyError')
   })
 
   it('reports an outage or a key problem as a provider failure', async function () {
@@ -473,5 +497,65 @@ describe('nym', function () {
       quoteExtra: { sourceAmount: '100000000000000001' }
     })
     assert.include(error.message, 'NYM quoted 100000000000000001')
+  })
+
+  const makeReverseRequest = (nativeAmount: string): EdgeSwapRequest => ({
+    fromWallet: makeFakeWallet({
+      pluginId: 'ethereum',
+      currencyCode: 'ETH',
+      address: ETH_ADDRESS,
+      evmChainId: 1
+    }),
+    fromTokenId: null,
+    toWallet: makeNymWallet(),
+    toTokenId: null,
+    nativeAmount,
+    quoteFor: 'to'
+  })
+
+  it('holds a reverse quote to the receive amount requested', async function () {
+    const quote = await makePlugin().fetchSwapQuote(
+      makeReverseRequest('500000000'),
+      undefined,
+      { infoPayload: {} }
+    )
+    assert.equal(quote.toNativeAmount, '500000000')
+    assert.equal(quote.fromNativeAmount, '100000000000000000')
+
+    const error = await makePlugin(null, {
+      quoteExtra: { destinationAmount: '499999999' }
+    })
+      .fetchSwapQuote(makeReverseRequest('500000000'), undefined, {
+        infoPayload: {}
+      })
+      .then(
+        () => assert.fail('expected the quote to fail'),
+        (error: unknown) => error as Error
+      )
+    assert.include(error.message, 'NYM quoted 499999999')
+  })
+
+  it('quotes a max swap whose balance is above the limit before fees', async function () {
+    const quote = await makePlugin(null, {
+      quoteExtra: { maxSourceAmount: ETH_MAX_SPENDABLE }
+    }).fetchSwapQuote(
+      {
+        fromWallet: makeFakeWallet({
+          pluginId: 'ethereum',
+          currencyCode: 'ETH',
+          address: ETH_ADDRESS,
+          evmChainId: 1,
+          balanceMap: new Map([[null, ETH_BALANCE]])
+        }),
+        fromTokenId: null,
+        toWallet: makeNymWallet(),
+        toTokenId: null,
+        nativeAmount: '0',
+        quoteFor: 'max'
+      },
+      undefined,
+      { infoPayload: {} }
+    )
+    assert.equal(quote.fromNativeAmount, ETH_MAX_SPENDABLE)
   })
 })

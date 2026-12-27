@@ -2,12 +2,14 @@ import { gt, lt } from 'biggystring'
 import {
   asArray,
   asDate,
+  asJSON,
   asMaybe,
   asObject,
   asOptional,
   asString
 } from 'cleaners'
 import {
+  asMaybeSwapAboveLimitError,
   EdgeCorePluginOptions,
   EdgeCurrencyWallet,
   EdgeMemo,
@@ -35,7 +37,13 @@ import {
   mapToRecord,
   SwapOrder
 } from '../../util/swapHelpers'
-import { convertRequest, getAddress, memoType } from '../../util/utils'
+import {
+  convertRequest,
+  fetchProvider,
+  getAddress,
+  memoType,
+  ProviderReply
+} from '../../util/utils'
 import { EdgeSwapRequestPlugin } from '../types'
 
 // Swap plugin id. Distinct from the `nym` *currency* plugin id (edge-core-js
@@ -174,13 +182,12 @@ export function makeNymPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
    * Maps a non-OK NYM response to the appropriate swap error. Bodies are parsed
    * when present; otherwise classification falls back to the status code.
    */
-  const handleErrorResponse = async (
-    response: { status: number; text: () => Promise<string> },
+  const handleErrorResponse = (
+    { status, text }: ProviderReply,
     request: EdgeSwapRequestPlugin,
     stage: 'quote' | 'order'
-  ): Promise<never> => {
-    const text = await response.text().catch(() => '')
-    log.warn(`NYM ${stage} error ${response.status}: ${text}`)
+  ): never => {
+    const logLine = `NYM ${stage} error ${status}: ${text}`
 
     let parsed: unknown
     try {
@@ -190,10 +197,16 @@ export function makeNymPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     }
 
     const errorArray = asMaybe(asNymErrorArray)(parsed)
-    if (errorArray != null && response.status < 500) {
+    if (errorArray != null && status < 500) {
       const { errors } = errorArray
       if (errors.some(e => e.error === 'RegionRestricted')) {
+        log(logLine)
         throw new SwapPermissionError(swapInfo, 'geoRestriction')
+      }
+      // No amount makes an unsupported pair work, so it outranks a limit:
+      if (errors.some(e => UNSUPPORTED_PAIR_ERRORS.includes(e.error))) {
+        log(logLine)
+        throw new SwapCurrencyError(swapInfo, request)
       }
       // NYM rejects an out-of-range amount before it quotes, so the min/max
       // check on a successful quote never sees it. The bound is optional in
@@ -202,6 +215,7 @@ export function makeNymPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         e => e.error === 'UnderLimitError' || e.error === 'OverLimitError'
       )
       if (limitError != null) {
+        log(logLine)
         const side = request.quoteFor === 'to' ? 'to' : 'from'
         const limit =
           side === 'to'
@@ -211,9 +225,9 @@ export function makeNymPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
           ? new SwapBelowLimitError(swapInfo, limit, side)
           : new SwapAboveLimitError(swapInfo, limit, side)
       }
-      if (errors.some(e => UNSUPPORTED_PAIR_ERRORS.includes(e.error))) {
-        throw new SwapCurrencyError(swapInfo, request)
-      }
+      // Too little liquidity is an everyday answer, not a fault:
+      if (errors.some(e => e.error === 'InsufficientLiquidity')) log(logLine)
+      else log.warn(logLine)
       throw new Error(
         `NYM ${stage} failed: ${errors
           .map(e => e.message ?? e.error)
@@ -223,9 +237,10 @@ export function makeNymPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
 
     // { error: 'message' } (429 rate limiting, or a 401 or 403 about our API
     // key) or an outage:
+    log.warn(logLine)
     const simpleError = asMaybe(asNymSimpleError)(parsed)
     throw new Error(
-      `NYM ${stage} returned error code ${response.status}${
+      `NYM ${stage} returned error code ${status}${
         simpleError != null ? `: ${simpleError.error}` : ''
       }`
     )
@@ -236,15 +251,9 @@ export function makeNymPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
    * enforce the quote's native-unit min/max. Creates NO order, so it is safe to
    * run as the `getMaxSwappable` probe, which would otherwise create (and abandon)
    * a live NYM order on every max-swap request (see `fetchProbeOrder`).
-   *
-   * `enforceMax` is false only for the probe: a max-swap probe intentionally
-   * quotes the full pre-fee balance to discover the ceiling, so an above-limit
-   * balance must clamp via `getMaxSpendable` rather than throw `SwapAboveLimitError`
-   * on the raw balance.
    */
   const fetchQuote = async (
-    request: EdgeSwapRequestPlugin,
-    enforceMax: boolean
+    request: EdgeSwapRequestPlugin
   ): Promise<{
     quote: ReturnType<typeof asNymQuote>
     refundAddress: string
@@ -285,7 +294,9 @@ export function makeNymPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         ? { from, to, destinationAmount: request.nativeAmount }
         : { from, to, sourceAmount: request.nativeAmount }
 
-    const quoteResponse = await fetchCors(
+    const quoteResponse = await fetchProvider(
+      'NYM quote',
+      fetchCors,
       `${NYM_API_BASE}/api/partner/v1/quote`,
       {
         method: 'POST',
@@ -295,10 +306,10 @@ export function makeNymPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     )
 
     if (!quoteResponse.ok) {
-      await handleErrorResponse(quoteResponse, request, 'quote')
+      handleErrorResponse(quoteResponse, request, 'quote')
     }
 
-    const quote = asNymQuote(await quoteResponse.json())
+    const quote = asJSON(asNymQuote)(quoteResponse.text)
 
     // Enforce the min/max limits returned by the quote against the user's
     // requested amount (NYM returns native-unit limits for both sides).
@@ -315,7 +326,7 @@ export function makeNymPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     if (lt(request.nativeAmount, min)) {
       throw new SwapBelowLimitError(swapInfo, min, side)
     }
-    if (enforceMax && gt(request.nativeAmount, max)) {
+    if (gt(request.nativeAmount, max)) {
       throw new SwapAboveLimitError(swapInfo, max, side)
     }
 
@@ -333,20 +344,27 @@ export function makeNymPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
   }
 
   /**
-   * `getMaxSwappable` probe: build a SwapOrder from a quote alone, targeting the
-   * user's own from-chain refund address so `getMaxSpendable` can estimate fees
-   * WITHOUT creating a live NYM order. The trimmed amount it computes is then run
-   * through the real `fetchSwapQuoteInner`, which creates exactly one order.
+   * `getMaxSwappable` probe: check the pair and the minimum with a quote, then
+   * build a SwapOrder that targets the user's own from-chain refund address, so
+   * `getMaxSpendable` can estimate fees WITHOUT creating a live NYM order. The
+   * trimmed amount it computes is then run through the real
+   * `fetchSwapQuoteInner`, which creates exactly one order.
    */
   const fetchProbeOrder = async (
     request: EdgeSwapRequestPlugin
   ): Promise<SwapOrder> => {
-    const { quote, refundAddress } = await fetchQuote(request, false)
+    // The fee may bring a balance above the maximum back into range, and the
+    // real quote checks the trimmed amount again:
+    await fetchQuote(request).catch((error: unknown) => {
+      if (asMaybeSwapAboveLimitError(error) == null) throw error
+    })
+    const refundAddress = await getAddress(request.fromWallet)
+
     const spendInfo: EdgeSpendInfo = {
       tokenId: request.fromTokenId,
       spendTargets: [
         {
-          nativeAmount: quote.sourceAmount,
+          nativeAmount: request.nativeAmount,
           publicAddress: refundAddress
         }
       ],
@@ -367,8 +385,7 @@ export function makeNymPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       request,
       spendInfo,
       swapInfo,
-      fromNativeAmount: quote.sourceAmount,
-      expirationDate: ensureInFuture(quote.expiresAt)
+      fromNativeAmount: request.nativeAmount
     }
   }
 
@@ -377,13 +394,12 @@ export function makeNymPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
   ): Promise<SwapOrder> => {
     const { fromWallet, toWallet } = request
 
-    const { quote, refundAddress, payoutAddress } = await fetchQuote(
-      request,
-      true
-    )
+    const { quote, refundAddress, payoutAddress } = await fetchQuote(request)
 
     // Create the order from the quote:
-    const orderResponse = await fetchCors(
+    const orderResponse = await fetchProvider(
+      'NYM order',
+      fetchCors,
       `${NYM_API_BASE}/api/partner/v1/order`,
       {
         method: 'POST',
@@ -397,10 +413,10 @@ export function makeNymPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     )
 
     if (!orderResponse.ok) {
-      await handleErrorResponse(orderResponse, request, 'order')
+      handleErrorResponse(orderResponse, request, 'order')
     }
 
-    const order = asNymOrder(await orderResponse.json())
+    const order = asJSON(asNymOrder)(orderResponse.text)
 
     const fromNativeAmount = quote.sourceAmount
     const toNativeAmount = quote.destinationAmount
