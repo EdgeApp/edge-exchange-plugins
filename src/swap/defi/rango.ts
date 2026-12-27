@@ -23,6 +23,7 @@ import {
   EdgeSwapRequest,
   EdgeTokenId,
   EdgeTransaction,
+  EdgeTxActionSwap,
   SwapAboveLimitError,
   SwapBelowLimitError,
   SwapCurrencyError
@@ -665,10 +666,10 @@ export function makeRangoPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
             `Error getting info server exchangeInfo. Using defaults... Error: ${text}`
           )
         }
-      } catch (e: any) {
+      } catch (e: unknown) {
         log.warn(
           'Error getting info server exchangeInfo. Using defaults...',
-          e.message
+          String(e)
         )
       }
     }
@@ -780,11 +781,34 @@ export function makeRangoPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     // specific swap. Fall back to the destination address (an address-history
     // link) when no request ID is returned. Applies to every chain Rango
     // supports, not just Cosmos.
-    const trackingId =
-      swap.requestId ?? swap.id ?? swap.uuid ?? swap.transactionId ?? ''
-    const orderUriValue =
-      trackingId !== '' ? `${orderUri}${trackingId}` : `${orderUri}${toAddress}`
-    log(`Rango tracking: id=${trackingId}, uri=${orderUriValue}`)
+    const trackingId = [
+      swap.requestId,
+      swap.id,
+      swap.uuid,
+      swap.transactionId
+    ].find(id => id != null && id !== '')
+    const orderUriValue = `${orderUri}${trackingId ?? toAddress}`
+    log(`Rango tracking: id=${String(trackingId)}, uri=${orderUriValue}`)
+
+    const savedAction: EdgeTxActionSwap = {
+      actionType: 'swap',
+      swapInfo,
+      orderUri: orderUriValue,
+      isEstimate: true,
+      toAsset: {
+        pluginId: toWallet.currencyInfo.pluginId,
+        tokenId: toTokenId,
+        nativeAmount: route.outputAmount
+      },
+      fromAsset: {
+        pluginId: fromWallet.currencyInfo.pluginId,
+        tokenId: fromTokenId,
+        nativeAmount
+      },
+      payoutAddress: toAddress,
+      payoutWalletId: toWallet.id,
+      refundAddress: fromAddress
+    }
 
     switch (tx.type) {
       case 'SOLANA': {
@@ -816,25 +840,7 @@ export function makeRangoPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
           assetAction: {
             assetActionType: 'swap'
           },
-          savedAction: {
-            actionType: 'swap',
-            swapInfo,
-            orderUri: orderUriValue,
-            isEstimate: true,
-            toAsset: {
-              pluginId: toWallet.currencyInfo.pluginId,
-              tokenId: toTokenId,
-              nativeAmount: route.outputAmount
-            },
-            fromAsset: {
-              pluginId: fromWallet.currencyInfo.pluginId,
-              tokenId: fromTokenId,
-              nativeAmount: nativeAmount
-            },
-            payoutAddress: toAddress,
-            payoutWalletId: toWallet.id,
-            refundAddress: fromAddress
-          }
+          savedAction
         }
 
         break
@@ -850,25 +856,7 @@ export function makeRangoPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
             assetAction: {
               assetActionType: 'swap'
             },
-            savedAction: {
-              actionType: 'swap',
-              swapInfo,
-              orderUri: orderUriValue,
-              isEstimate: true,
-              toAsset: {
-                pluginId: toWallet.currencyInfo.pluginId,
-                tokenId: toTokenId,
-                nativeAmount: route.outputAmount
-              },
-              fromAsset: {
-                pluginId: fromWallet.currencyInfo.pluginId,
-                tokenId: fromTokenId,
-                nativeAmount
-              },
-              payoutAddress: toAddress,
-              payoutWalletId: toWallet.id,
-              refundAddress: fromAddress
-            }
+            savedAction
           }
         }
 
@@ -935,25 +923,7 @@ export function makeRangoPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
           assetAction: {
             assetActionType: 'swap'
           },
-          savedAction: {
-            actionType: 'swap',
-            swapInfo,
-            orderUri: orderUriValue,
-            isEstimate: true,
-            toAsset: {
-              pluginId: toWallet.currencyInfo.pluginId,
-              tokenId: toTokenId,
-              nativeAmount: route.outputAmount
-            },
-            fromAsset: {
-              pluginId: fromWallet.currencyInfo.pluginId,
-              tokenId: fromTokenId,
-              nativeAmount
-            },
-            payoutAddress: toAddress,
-            payoutWalletId: toWallet.id,
-            refundAddress: fromAddress
-          }
+          savedAction
         }
 
         break
@@ -963,27 +933,6 @@ export function makeRangoPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         log(`COSMOS transaction:`, cosmosTransaction)
         if (cosmosTransaction.data == null) {
           throw new SwapCurrencyError(swapInfo, request)
-        }
-
-        // Create the saved action for the swap
-        const savedAction = {
-          actionType: 'swap' as const,
-          swapInfo,
-          orderUri: orderUriValue,
-          isEstimate: true,
-          toAsset: {
-            pluginId: toWallet.currencyInfo.pluginId,
-            tokenId: toTokenId,
-            nativeAmount: route.outputAmount
-          },
-          fromAsset: {
-            pluginId: fromWallet.currencyInfo.pluginId,
-            tokenId: fromTokenId,
-            nativeAmount: nativeAmount
-          },
-          payoutAddress: toAddress,
-          payoutWalletId: toWallet.id,
-          refundAddress: fromAddress
         }
 
         // Create makeTxParams for COSMOS swap
@@ -1051,25 +1000,7 @@ export function makeRangoPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
           assetAction: {
             assetActionType: 'swap'
           },
-          savedAction: {
-            actionType: 'swap',
-            swapInfo,
-            orderUri: orderUriValue,
-            isEstimate: true,
-            toAsset: {
-              pluginId: toWallet.currencyInfo.pluginId,
-              tokenId: toTokenId,
-              nativeAmount: route.outputAmount
-            },
-            fromAsset: {
-              pluginId: fromWallet.currencyInfo.pluginId,
-              tokenId: fromTokenId,
-              nativeAmount: nativeAmount
-            },
-            payoutAddress: toAddress,
-            payoutWalletId: toWallet.id,
-            refundAddress: fromAddress
-          }
+          savedAction
         }
       }
     }
