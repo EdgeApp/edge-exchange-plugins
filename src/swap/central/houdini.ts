@@ -150,6 +150,9 @@ async function getPayoutAddress(
   }
 
   const addresses = await toWallet.getAddresses({ tokenId: null })
+  if (addresses.length === 0) {
+    throw new Error(`No address for ${toWallet.currencyInfo.pluginId}`)
+  }
   const typedAddress = addresses.find(
     address => address.addressType === addressType
   )

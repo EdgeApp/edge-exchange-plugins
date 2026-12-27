@@ -263,6 +263,9 @@ export async function getAddress(
     address => address.addressType === 'segwitAddress'
   )
 
+  if (allAddresses.length === 0) {
+    throw new Error(`No address for ${wallet.currencyInfo.pluginId}`)
+  }
   return (segwitAddress ?? allAddresses[0]).publicAddress
 }
 

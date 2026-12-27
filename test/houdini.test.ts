@@ -1236,6 +1236,28 @@ describe('houdini offline behaviors', function () {
     expect(run.assetOptions).deep.equals([{}])
   })
 
+  it('names the chain when a wallet has no address', async function () {
+    const run = makeScriptedPlugin({ quotes: [privateQuote] })
+    const wallets = [
+      stellarWallet,
+      makeFakeSyntheticDestination({
+        pluginId: 'stellar',
+        currencyCode: 'XLM',
+        decimals: 7,
+        toAddress: ''
+      })
+    ]
+    for (const wallet of wallets) {
+      let error: unknown
+      await quoteSonicToStellar(run, {
+        toWallet: { ...wallet, getAddresses: async () => [] }
+      }).catch((caught: unknown) => {
+        error = caught
+      })
+      expect(String(error)).equals('Error: No address for stellar')
+    }
+  })
+
   it('declines an unlisted chain before reading its address', async function () {
     const run = makeScriptedPlugin({ quotes: [privateQuote] })
     const unlistedWallet: EdgeCurrencyWallet = {
