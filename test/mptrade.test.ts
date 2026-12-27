@@ -1052,6 +1052,22 @@ describe('mptrade fetchSwapQuote getPaths pre-check', function () {
 })
 
 describe('mptrade fetchSwapQuote getAction error classification', function () {
+  it('reports the status and text of a reply that is not JSON', async function () {
+    const page = { body: '<html>Bad gateway</html>', ok: false, status: 502 }
+    for (const [endpoint, plugin] of [
+      ['getPaths', makePlugin(okAction(), page)],
+      ['getAction', makePlugin(page)]
+    ] as const) {
+      const error = await plugin
+        .fetchSwapQuote(usdcRequest(), undefined, { infoPayload: {} })
+        .catch((error: unknown) => error)
+      assert.equal(
+        (error as Error).message,
+        `MoonPay Trade ${endpoint} failed with status 502: <html>Bad gateway</html>`
+      )
+    }
+  })
+
   it('maps a below-minimum error code to SwapBelowLimitError', async function () {
     await expectErrorName(
       makePlugin(errorBody('AMOUNT_TOO_LOW', 'Amount is below the minimum')),

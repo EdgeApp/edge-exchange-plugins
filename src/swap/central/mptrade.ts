@@ -3,6 +3,7 @@ import {
   asArray,
   asBoolean,
   asEither,
+  asJSON,
   asMaybe,
   asNumber,
   asObject,
@@ -14,6 +15,7 @@ import {
 import {
   EdgeCorePluginOptions,
   EdgeCurrencyWallet,
+  EdgeFetchResponse,
   EdgeMemo,
   EdgeSpendInfo,
   EdgeSwapInfo,
@@ -779,6 +781,33 @@ export function makeMpTradeBasedPlugin(
   }
 
   /**
+   * Reads a reply's JSON, or throws the error it carries. A failed reply may
+   * not be JSON at all, such as a gateway's HTML page.
+   */
+  const readReply = async (
+    response: EdgeFetchResponse,
+    request: EdgeSwapRequestPlugin,
+    endpoint: string
+  ): Promise<unknown> => {
+    if (!response.ok) {
+      const text = await response.text()
+      const error = asMaybe(asJSON(asMpTradeError))(text)
+      if (error != null) {
+        throwMpTradeError(swapInfo, error, request, endpoint, response.status)
+      }
+      throw new Error(
+        `MoonPay Trade ${endpoint} failed with status ${response.status}: ${text}`
+      )
+    }
+    const json = await response.json()
+    const error = asMaybe(asMpTradeError)(json)
+    if (error != null) {
+      throwMpTradeError(swapInfo, error, request, endpoint, response.status)
+    }
+    return json
+  }
+
+  /**
    * Everything `getPaths` settles about a pair: whether a route exists at all,
    * and what amount that route will accept. `getAction` answers both only by
    * failing, so asking first turns an unsupported pair or an out-of-bounds
@@ -849,23 +878,7 @@ export function makeMpTradeBasedPlugin(
       `${MPTRADE_API_URL}/getPaths?${pathsParams}`,
       { headers }
     )
-    const pathsJson = await pathsResponse.json()
-
-    const pathsError = asMaybe(asMpTradeError)(pathsJson)
-    if (pathsError != null) {
-      throwMpTradeError(
-        swapInfo,
-        pathsError,
-        request,
-        'getPaths',
-        pathsResponse.status
-      )
-    }
-    if (!pathsResponse.ok) {
-      throw new Error(
-        `MoonPay Trade getPaths failed with status ${pathsResponse.status}`
-      )
-    }
+    const pathsJson = await readReply(pathsResponse, request, 'getPaths')
 
     const { srcToken, paths } = asMpTradePaths(pathsJson)
     // An unsupported chain or token pair comes back as HTTP 200 with an empty
@@ -963,23 +976,7 @@ export function makeMpTradeBasedPlugin(
     const response = await fetchCors(`${MPTRADE_API_URL}/getAction?${params}`, {
       headers
     })
-    const responseJson = await response.json()
-
-    const swapError = asMaybe(asMpTradeError)(responseJson)
-    if (swapError != null) {
-      throwMpTradeError(
-        swapInfo,
-        swapError,
-        request,
-        'getAction',
-        response.status
-      )
-    }
-    if (!response.ok) {
-      throw new Error(
-        `MoonPay Trade getAction failed with status ${response.status}`
-      )
-    }
+    const responseJson = await readReply(response, request, 'getAction')
 
     const action = asMpTradeAction(responseJson)
 
