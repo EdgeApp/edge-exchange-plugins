@@ -13,6 +13,7 @@ import {
   EdgeCurrencyConfig,
   EdgeCurrencyInfo,
   EdgeCurrencyWallet,
+  EdgeFetchResponse,
   EdgeSpendInfo,
   EdgeSwapInfo,
   EdgeSwapPlugin,
@@ -593,6 +594,9 @@ interface LifiQuoteState {
   denyBridges?: string
 }
 
+/** How much of a failed reply an error quotes */
+const ERROR_TEXT_LENGTH = 200
+
 let exchangeInfo: ExchangeInfo | undefined
 let exchangeInfoLastUpdate: number = 0
 
@@ -604,6 +608,9 @@ export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
   const headers = {
     'Content-Type': 'application/json'
   }
+
+  /** Whether the last info server fetch failed, to log only the changes */
+  let exchangeInfoFailing = false
 
   /**
    * `maxProbe` skips the plugin's own balance check on a pulled native asset:
@@ -667,25 +674,30 @@ export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       exchangeInfo == null
     ) {
       try {
-        const exchangeInfoResponse = await promiseWithTimeout(
+        const exchangeInfoResponse: EdgeFetchResponse = await promiseWithTimeout(
           fetchInfo(fetchCors, `v1/exchangeInfo/${appId}`)
         )
 
-        if (exchangeInfoResponse.ok === true) {
-          exchangeInfo = asExchangeInfo(await exchangeInfoResponse.json())
-          exchangeInfoLastUpdate = now
-        } else {
-          // Error is ok. We just use defaults
-          const text: string = await exchangeInfoResponse.text()
-          log.warn(
-            `Error getting info server exchangeInfo. Using defaults... Error: ${text}`
+        if (!exchangeInfoResponse.ok) {
+          const text = await exchangeInfoResponse.text()
+          throw new Error(
+            `HTTP ${exchangeInfoResponse.status}: ${text.slice(
+              0,
+              ERROR_TEXT_LENGTH
+            )}`
           )
         }
-      } catch (e: any) {
-        log.warn(
-          'Error getting info server exchangeInfo. Using defaults...',
-          e.message
-        )
+
+        exchangeInfo = asExchangeInfo(await exchangeInfoResponse.json())
+        exchangeInfoLastUpdate = now
+        if (exchangeInfoFailing) log('LI.FI exchangeInfo loads again')
+        exchangeInfoFailing = false
+      } catch (e: unknown) {
+        // The defaults work, so report an outage once rather than per quote:
+        if (!exchangeInfoFailing) {
+          log.warn(`LI.FI exchangeInfo failed, using defaults: ${String(e)}`)
+        }
+        exchangeInfoFailing = true
       }
     }
 

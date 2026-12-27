@@ -461,6 +461,8 @@ describe('lifi fetchSwapQuote route check', function () {
     signed: EdgeTransaction[]
     logs: string[]
     warnings: string[]
+    /** What the info server answers, 'not found' unless a test sets it */
+    info: { json?: unknown }
   }
 
   const makeHarness = (
@@ -472,6 +474,7 @@ describe('lifi fetchSwapQuote route check', function () {
     balance: string = '0'
   ): Harness => {
     const quoteUrls: string[] = []
+    const info: Harness['info'] = {}
     const logs: string[] = []
     const warnings: string[] = []
     const log = Object.assign(
@@ -492,7 +495,14 @@ describe('lifi fetchSwapQuote route check', function () {
         }
       }
       // The info server is optional, and the plugin falls back to defaults:
-      return { ok: false, text: async () => 'not found' }
+      if (info.json == null) {
+        return {
+          ok: false,
+          status: 404,
+          text: async () => 'Unknown app' + '.'.repeat(1000)
+        }
+      }
+      return { ok: true, status: 200, json: async () => info.json }
     }
 
     const from = makeWallet(fromSpec, balance)
@@ -527,7 +537,8 @@ describe('lifi fetchSwapQuote route check', function () {
       fetchMaxQuote: async () => await fetchWith('0', 'max'),
       signed: from.signed,
       logs,
-      warnings
+      warnings,
+      info
     }
   }
 
@@ -544,6 +555,29 @@ describe('lifi fetchSwapQuote route check', function () {
   }
 
   const ETH_AMOUNT = '200000000000000000'
+
+  it('logs an info server outage when it starts and clears', async function () {
+    const json = quotes['usdcbase-unieth']
+    const { fetchQuote, info, logs, warnings } = makeHarness(
+      [{ json }, { json }, { json }],
+      base,
+      BASE_USDC,
+      ethereum,
+      ETH_UNI
+    )
+    await fetchQuote('500000000')
+    await fetchQuote('500000000')
+    assert.deepEqual(warnings, [
+      `LI.FI exchangeInfo failed, using defaults: Error: HTTP 404: Unknown app${'.'.repeat(
+        189
+      )}`
+    ])
+
+    info.json = { swap: { plugins: {} } }
+    await fetchQuote('500000000')
+    assert.lengthOf(warnings, 1)
+    assert.deepEqual(logs, ['LI.FI exchangeInfo loads again'])
+  })
 
   it('names EVM chains by id and others by LI.FI key', async function () {
     const evm = makeHarness([], base, BASE_USDC, ethereum, ETH_UNI)
