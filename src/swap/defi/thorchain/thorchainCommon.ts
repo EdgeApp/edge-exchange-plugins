@@ -1,5 +1,5 @@
 import { base64urlnopad, utf8 } from '@scure/base'
-import { add, gt, lt, max, mul, round, sub } from 'biggystring'
+import { add, ceil, floor, gt, lt, max, mul, round, sub } from 'biggystring'
 import {
   asArray,
   asBoolean,
@@ -591,11 +591,12 @@ export function makeThorchainBasedPlugin(
     ): string | undefined => {
       const dust = dustThresholds[chainCode]
       if (dust == null) return
-      return denominationToNative(
+      const nativeDust = denominationToNative(
         wallet,
         div18(dust, getNodeLimitUnits(swapInfo, wallet, null)),
         null
       )
+      return ceil(nativeDust, 0)
     }
 
     // Get current pool
@@ -1243,7 +1244,8 @@ const calcSwapFrom = async ({
     toExchangeAmount,
     toTokenId
   )
-  const toNativeAmount = round(toNativeAmountFloat, 0)
+  // Never promise more than the node will pay:
+  const toNativeAmount = floor(toNativeAmountFloat, 0)
   log(`toNativeAmount: ${toNativeAmount}`)
 
   const memo = isEstimate

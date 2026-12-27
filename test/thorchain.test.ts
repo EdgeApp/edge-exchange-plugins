@@ -381,14 +381,14 @@ describe('thorchain ATOM swaps', function () {
         nativeAmount: '500000000',
         quoteFor: 'from'
       },
-      () => makeNodeQuote('199999949')
+      () => makeNodeQuote('199999990')
     )
 
     assert.isUndefined(error)
     assert.equal(asked[0].get('to_asset'), 'GAIA.ATOM')
     assert.equal(asked[0].get('destination'), ATOM_ADDRESS)
     assert.lengthOf(deposits, 1)
-    // 1.99999949 ATOM has more digits than the chain does:
+    // 1.9999999 ATOM has more digits than the chain does, so it rounds down:
     assert.equal(quote?.toNativeAmount, '1999999')
   })
 
