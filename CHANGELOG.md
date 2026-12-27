@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 2.65.1 (2026-12-27)
+
+- fixed: Rebuild the npm package from the released sources, because 2.65.0 was published with an outdated build that lacks newer swap plugins
+
 ## 2.65.0 (2026-12-26)
 
 - added: infoServers, ratesServers and ratesServersV3 init options, defaulting to Edge's production servers, for the plugins that read them
