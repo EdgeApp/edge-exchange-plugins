@@ -113,10 +113,16 @@ export async function fetchWaterfall(
   timeout: number = 5000
 ): Promise<EdgeFetchResponse> {
   const funcs = servers.map(server => async () => {
-    const result = await fetch(server + '/' + path, options)
+    // The query can hold an API key, so it stays out of every error
+    const safePath = path.split('?')[0]
+    const result = await fetch(server + '/' + path, options).catch(
+      (error: unknown) => {
+        const reason = String(error).replace(/\?\S*/g, '')
+        throw new Error(`Could not fetch ${safePath} in ${server}: ${reason}`)
+      }
+    )
     if (typeof result !== 'object') {
-      const msg = `Invalid return value ${path} in ${server}`
-      throw new Error(msg)
+      throw new Error(`Invalid return value ${safePath} in ${server}`)
     }
     return result
   })

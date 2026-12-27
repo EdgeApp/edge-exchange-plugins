@@ -2,7 +2,7 @@ import { assert } from 'chai'
 import { describe, it } from 'mocha'
 
 import { scaleNativeAmount } from '../src/swap/defi/bridgeless'
-import { makeQueryParams } from '../src/util/utils'
+import { fetchWaterfall, makeQueryParams } from '../src/util/utils'
 
 describe(`makeQueryParams`, function () {
   it('simple query params', function () {
@@ -15,6 +15,36 @@ describe(`makeQueryParams`, function () {
     assert.equal(
       queryString,
       'stringKey=value1&numberKey=100&nullKey&boolKey=false&amount=1'
+    )
+  })
+})
+
+describe(`fetchWaterfall`, function () {
+  it('keeps the query out of its errors', async function () {
+    const noReply = (async () => undefined) as never
+    const error: unknown = await fetchWaterfall(
+      noReply,
+      ['https://example.com'],
+      'basic/swap?apikey=secret'
+    ).catch((error: unknown) => error)
+    assert.equal(
+      String(error),
+      'Error: Invalid return value basic/swap in https://example.com'
+    )
+  })
+
+  it('keeps the query out of a failed request', async function () {
+    const noNetwork = (async (uri: string) => {
+      throw new Error(`Could not reach ${uri} (offline)`)
+    }) as never
+    const error: unknown = await fetchWaterfall(
+      noNetwork,
+      ['https://example.com'],
+      'basic/swap?apikey=secret&from=ETH.ETH'
+    ).catch((error: unknown) => error)
+    assert.equal(
+      String(error),
+      'Error: Could not fetch basic/swap in https://example.com: Error: Could not reach https://example.com/basic/swap (offline)'
     )
   })
 })
