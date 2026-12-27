@@ -39,6 +39,8 @@ const USDC_MULTIPLIER = '1000000'
 
 const ETH_BALANCE = '1000000000000000000' // 1 ETH
 const ETH_FEE = '196600000000000'
+/** What the same transfer costs when it creates the recipient's account. */
+const NEW_ACCOUNT_ETH_FEE = '1966000000000000'
 const USDC_BALANCE = '14009000' // 14.009 USDC
 
 /**
@@ -60,6 +62,8 @@ interface FakeWalletOpts {
   multiplier: string
   evmChainId?: number
   balanceMap?: Map<string | null, string>
+  /** Overrides the single-address default, in engine order. */
+  addresses?: Array<{ addressType: string; publicAddress: string }>
   /** Records every spend the plugin asks the engine to price. */
   spendLog?: EdgeSpendInfo[]
 }
@@ -67,6 +71,7 @@ interface FakeWalletOpts {
 const makeFakeWallet = (opts: FakeWalletOpts): EdgeCurrencyWallet => {
   const {
     address,
+    addresses = [{ addressType: 'publicAddress', publicAddress: address }],
     balanceMap = new Map(),
     currencyCode,
     evmChainId,
@@ -113,7 +118,7 @@ const makeFakeWallet = (opts: FakeWalletOpts): EdgeCurrencyWallet => {
       }
     },
     async getAddresses() {
-      return [{ addressType: 'publicAddress', publicAddress: address }]
+      return addresses
     },
     async getMaxSpendable(spendInfo: EdgeSpendInfo) {
       checkSpend(spendInfo)
@@ -121,7 +126,10 @@ const makeFakeWallet = (opts: FakeWalletOpts): EdgeCurrencyWallet => {
       // Matches the Ethereum engine: the token branch spends the whole token
       // balance (the fee comes out of the parent currency), while the native
       // branch holds back the network fee.
-      return spendInfo.tokenId == null ? sub(balance, ETH_FEE) : balance
+      if (spendInfo.tokenId != null) return balance
+      // Only the wallet's own address has an account on this fake chain:
+      const isNewAccount = spendInfo.spendTargets[0].publicAddress !== address
+      return sub(balance, isNewAccount ? NEW_ACCOUNT_ETH_FEE : ETH_FEE)
     },
     async makeSpend(spendInfo: EdgeSpendInfo): Promise<EdgeTransaction> {
       checkSpend(spendInfo)
@@ -143,6 +151,8 @@ interface FakeIoOpts {
   orderExtra?: Record<string, unknown>
   /** When set, the quote endpoint answers with this structured error body. */
   quoteErrors?: unknown[]
+  /** The HTTP status `quoteErrors` arrives with. */
+  errorStatus?: number
   /** Records `<endpoint> <json body>` for every request the plugin sends. */
   requestLog?: string[]
 }
@@ -159,6 +169,7 @@ const makeFakeIo = (opts: FakeIoOpts = {}): { fetch: Function } => {
   const {
     orderExtra = {},
     quoteErrors,
+    errorStatus = 200,
     quoteExtra = {},
     requestLog = []
   } = opts
@@ -194,9 +205,11 @@ const makeFakeIo = (opts: FakeIoOpts = {}): { fetch: Function } => {
         }
       }
 
+      const status =
+        endpoint === 'getQuote' && quoteErrors != null ? errorStatus : 200
       return {
-        ok: true,
-        status: 200,
+        ok: status === 200,
+        status,
         json: async () => body,
         text: async () => JSON.stringify(body)
       }
@@ -266,10 +279,10 @@ describe('template max quotes', function () {
       true,
       'the max probe must set skipChecks'
     )
-    assert.equal(probeSpend.spendTargets[0].publicAddress, ETH_ADDRESS)
-    // The quote is sized to the balance minus the network fee, not the raw
-    // balance the request arrived with.
-    assert.equal(quote.fromNativeAmount, sub(ETH_BALANCE, ETH_FEE))
+    assert.notEqual(probeSpend.spendTargets[0].publicAddress, ETH_ADDRESS)
+    // The quote is sized to the balance minus the fee for paying a new deposit
+    // address, not the raw balance the request arrived with.
+    assert.equal(quote.fromNativeAmount, sub(ETH_BALANCE, NEW_ACCOUNT_ETH_FEE))
   })
 
   it('creates exactly one order across a max swap', async function () {
@@ -356,7 +369,7 @@ describe('template max quotes', function () {
       { infoPayload: {} }
     )
 
-    assert.equal(quote.fromNativeAmount, sub(ETH_BALANCE, ETH_FEE))
+    assert.equal(quote.fromNativeAmount, sub(ETH_BALANCE, NEW_ACCOUNT_ETH_FEE))
   })
 
   it('still throws above-limit on an explicit from request', async function () {
@@ -485,6 +498,35 @@ describe('template limits', function () {
     )
   })
 
+  it('keeps a limit error that names no bound', async function () {
+    // Regression shape: requiring the bound fails the cleaner, and a
+    // below-limit amount then surfaces as an unreadable response.
+    // The codes have to survive an HTTP error status as well:
+    for (const errorStatus of [200, 400]) {
+      const plugin = makePlugin({
+        quoteErrors: [{ code: 'BELOW_LIMIT' }],
+        errorStatus
+      })
+
+      await assertRejects(
+        async () =>
+          await plugin.fetchSwapQuote(
+            {
+              fromWallet: makeEthWallet(new Map([[null, ETH_BALANCE]])),
+              fromTokenId: null,
+              toWallet: makeXrpWallet(),
+              toTokenId: null,
+              nativeAmount: '10000000000000000',
+              quoteFor: 'from'
+            },
+            undefined,
+            { infoPayload: {} }
+          ),
+        'SwapBelowLimitError'
+      )
+    }
+  })
+
   it('ranks multiple errors by priority, not array order', async function () {
     // The API returns every applicable error at once, so the plugin picks. The
     // documented order is region, then currency, then limit. Here the limit
@@ -519,17 +561,15 @@ describe('template limits', function () {
       'SwapCurrencyError'
     )
   })
-})
 
-describe('template trust boundary', function () {
-  it('rejects a source amount above the requested amount', async function () {
-    // Regression shape: the provider's amount becomes a SIGNED SPEND, so an
-    // inflated response can move more of the source asset than was quoted.
+  it('reads a known error listed beside an unknown one', async function () {
+    // Regression shape: a cleaner that lists every code rejects the whole reply
+    // on the first new one, and the limit never reaches the user.
     const plugin = makePlugin({
-      orderExtra: { sourceAmount: '0.9' } // request below asks for 0.5
+      quoteErrors: [{ code: 'BRAND_NEW_CODE' }, { code: 'BELOW_LIMIT' }]
     })
 
-    const error = await captureRejection(
+    await assertRejects(
       async () =>
         await plugin.fetchSwapQuote(
           {
@@ -537,15 +577,74 @@ describe('template trust boundary', function () {
             fromTokenId: null,
             toWallet: makeXrpWallet(),
             toTokenId: null,
-            nativeAmount: '500000000000000000', // 0.5 ETH
+            nativeAmount: '10000000000000000',
             quoteFor: 'from'
           },
           undefined,
           { infoPayload: {} }
-        )
+        ),
+      'SwapBelowLimitError'
     )
+  })
+})
 
-    assert.include(error.message, 'above the requested amount')
+describe('template trust boundary', function () {
+  it('rejects a source amount other than the requested amount', async function () {
+    // Regression shape: the provider's amount becomes a SIGNED SPEND, so an
+    // inflated response can move more of the source asset than was quoted, and
+    // a smaller one is an order for some other swap.
+    for (const sourceAmount of ['0.9', '0.4']) {
+      const plugin = makePlugin({
+        orderExtra: { sourceAmount } // request below asks for 0.5
+      })
+
+      const error = await captureRejection(
+        async () =>
+          await plugin.fetchSwapQuote(
+            {
+              fromWallet: makeEthWallet(new Map([[null, ETH_BALANCE]])),
+              fromTokenId: null,
+              toWallet: makeXrpWallet(),
+              toTokenId: null,
+              nativeAmount: '500000000000000000', // 0.5 ETH
+              quoteFor: 'from'
+            },
+            undefined,
+            { infoPayload: {} }
+          )
+      )
+
+      assert.include(error.message, 'Template returned a source amount of')
+    }
+  })
+
+  it('holds a reverse order to its quote and the requested amount', async function () {
+    const fetchReverse = async (
+      orderExtra: Record<string, unknown>
+    ): Promise<unknown> =>
+      await makePlugin({ orderExtra }).fetchSwapQuote(
+        {
+          fromWallet: makeEthWallet(new Map([[null, ETH_BALANCE]])),
+          fromTokenId: null,
+          toWallet: makeXrpWallet(),
+          toTokenId: null,
+          nativeAmount: '1200000000', // 1200 XRP, quoted at 0.5 ETH
+          quoteFor: 'to'
+        },
+        undefined,
+        { infoPayload: {} }
+      )
+    await fetchReverse({})
+
+    const source = await captureRejection(
+      async () => await fetchReverse({ sourceAmount: '0.9' })
+    )
+    assert.include(source.message, 'Template returned a source amount of')
+
+    const payout = await captureRejection(
+      async () => await fetchReverse({ destinationAmount: '1100' })
+    )
+    assert.include(payout.message, 'Template returned a receive amount of')
   })
 
   it('builds the order URI from the plugin constant', async function () {
@@ -648,6 +747,103 @@ describe('template cleaners', function () {
 })
 
 describe('template guards', function () {
+  it('pays a Zcash wallet at its transparent address', async function () {
+    // Regression shape: Zcash lists its unified address first. A central
+    // exchange cannot pay that one, which strands the payout.
+    const requestLog: string[] = []
+    const plugin = makePlugin({ requestLog })
+
+    await plugin.fetchSwapQuote(
+      {
+        fromWallet: makeEthWallet(new Map([[null, ETH_BALANCE]])),
+        fromTokenId: null,
+        toWallet: makeFakeWallet({
+          pluginId: 'zcash',
+          currencyCode: 'ZEC',
+          address: 'u1unified',
+          addresses: [
+            { addressType: 'unifiedAddress', publicAddress: 'u1unified' },
+            { addressType: 'transparentAddress', publicAddress: 't1clear' }
+          ],
+          multiplier: '100000000'
+        }),
+        toTokenId: null,
+        nativeAmount: '500000000000000000',
+        quoteFor: 'from'
+      },
+      undefined,
+      { infoPayload: {} }
+    )
+
+    assert.lengthOf(requestLog, 2)
+    for (const entry of requestLog) {
+      assert.include(entry, '"destinationAddress":"t1clear"')
+    }
+  })
+
+  it('refunds a Zcash wallet at its transparent address', async function () {
+    const requestLog: string[] = []
+    const plugin = makePlugin({ requestLog })
+
+    await plugin.fetchSwapQuote(
+      {
+        fromWallet: makeFakeWallet({
+          pluginId: 'zcash',
+          currencyCode: 'ZEC',
+          address: 'u1unified',
+          addresses: [
+            { addressType: 'unifiedAddress', publicAddress: 'u1unified' },
+            { addressType: 'transparentAddress', publicAddress: 't1clear' }
+          ],
+          multiplier: '100000000'
+        }),
+        fromTokenId: null,
+        toWallet: makeXrpWallet(),
+        toTokenId: null,
+        nativeAmount: '50000000',
+        quoteFor: 'from'
+      },
+      undefined,
+      { infoPayload: {} }
+    )
+
+    assert.lengthOf(requestLog, 2)
+    for (const entry of requestLog) {
+      assert.include(entry, '"refundAddress":"t1clear"')
+    }
+  })
+
+  it('rejects an EVM testnet before any network call', async function () {
+    // Regression shape: a rule that covers every wallet with a chain id quotes
+    // a worthless testnet coin as the real one.
+    const requestLog: string[] = []
+    const plugin = makePlugin({ requestLog })
+
+    await assertRejects(
+      async () =>
+        await plugin.fetchSwapQuote(
+          {
+            fromWallet: makeFakeWallet({
+              pluginId: 'sepolia',
+              currencyCode: 'ETH',
+              address: ETH_ADDRESS,
+              multiplier: ETH_MULTIPLIER,
+              evmChainId: 11155111
+            }),
+            fromTokenId: null,
+            toWallet: makeXrpWallet(),
+            toTokenId: null,
+            nativeAmount: '500000000000000000',
+            quoteFor: 'from'
+          },
+          undefined,
+          { infoPayload: {} }
+        ),
+      'SwapCurrencyError'
+    )
+    assert.lengthOf(requestLog, 0)
+  })
+
   it('rejects a same-asset swap before any network call', async function () {
     // Regression shape: skipping `checkInvalidTokenIds` lets a self-swap and
     // every blocked asset reach the partner API.

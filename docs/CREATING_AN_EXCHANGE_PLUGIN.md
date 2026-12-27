@@ -147,6 +147,10 @@ Each of these has broken a shipped plugin:
 - **The probe must not create an order.** Otherwise every max swap creates and
   abandons a live order, which also burns the budget of any provider that
   rate-limits order creation.
+- **The probe must pay the user's own address, never another stand-in.** An ETH
+  transfer that creates its recipient's account costs about 210,000 gas instead
+  of 21,000 (EIP-2780). `getMaxSwappable` recognizes the wallet's own address
+  and prices a new account there. It cannot recognize any other stand-in.
 - **`skipChecks: true` on the probe's `spendInfo`.** The probe targets the
   user's own address, which EVM engines reject with `SpendToSelfError` because
   the public key *is* the address. That error escapes `getMaxSwappable` and
@@ -166,7 +170,7 @@ plugin defect.
 ```typescript
 import { floor } from 'biggystring'
 
-import { denominationToNative, nativeToDenomination } from '../../util/swapHelpers'
+import { denominationToNative, nativeToDenomination } from '../../util/utils'
 
 // To API
 const apiAmount = nativeToDenomination(wallet, nativeAmount, tokenId)
@@ -230,25 +234,21 @@ Each rule below comes from a shipped defect:
 Define cleaners:
 
 ```typescript
-import { asArray, asBoolean, asEither, asNumberString, asObject, asString, asValue } from 'cleaners'
+import { asArray, asObject, asOptional, asString } from 'cleaners'
 
-const asLimitError = asObject({
-  code: asValue('BELOW_LIMIT', 'ABOVE_LIMIT'),
-  message: asString,
-  sourceLimitAmount: asNumberString,
-  destinationLimitAmount: asNumberString
-})
-
-const asRegionError = asObject({ code: asValue('REGION_UNSUPPORTED'), message: asString })
-const asCurrencyError = asObject({
-  code: asValue('CURRENCY_UNSUPPORTED'),
-  message: asString,
-  sourceCurrencyUnsupported: asBoolean,
-  destinationCurrencyUnsupported: asBoolean
-})
+import { asNumberString } from '../types'
 
 const asErrorResponse = asObject({
-  errors: asArray(asEither(asLimitError, asRegionError, asCurrencyError))
+  errors: asArray(
+    asObject({
+      // Any string: an unlisted code must not hide the known errors next to it.
+      code: asString,
+      message: asOptional(asString),
+      // Optional: a limit error without its bound is still a limit error.
+      sourceLimitAmount: asOptional(asNumberString),
+      destinationLimitAmount: asOptional(asNumberString)
+    })
+  )
 })
 ```
 
@@ -258,7 +258,7 @@ Handle errors in priority order:
 import { ceil, floor } from 'biggystring'
 import { SwapAboveLimitError, SwapBelowLimitError, SwapCurrencyError, SwapPermissionError } from 'edge-core-js/types'
 
-import { denominationToNative } from '../../util/swapHelpers'
+import { denominationToNative } from '../../util/utils'
 
 if ('errors' in quoteReply) {
   // Throw errors in order of highest priority
@@ -279,7 +279,7 @@ if ('errors' in quoteReply) {
 
   // 3. Limits
   const limitError = errors.find(e => e.code === 'BELOW_LIMIT' || e.code === 'ABOVE_LIMIT')
-  if (limitError && 'sourceLimitAmount' in limitError) {
+  if (limitError != null) {
     if (quoteFor === 'max') throw new Error('Max quote cannot return limit error')
     const limitAmount =
       quoteFor === 'from' ? limitError.sourceLimitAmount : limitError.destinationLimitAmount
@@ -290,10 +290,10 @@ if ('errors' in quoteReply) {
     // sends native units, drop the conversion; converting again inflates the
     // limit by 10^decimals. Round toward the provider either way: a minimum up
     // and a maximum down, so rounding never widens the range it accepts.
-    const nativeLimit =
-      limitError.code === 'BELOW_LIMIT'
-        ? ceil(denominationToNative(limitWallet, limitAmount, limitTokenId), 0)
-        : floor(denominationToNative(limitWallet, limitAmount, limitTokenId), 0)
+    const rawLimit =
+      limitAmount == null ? undefined : denominationToNative(limitWallet, limitAmount, limitTokenId)
+    const round = limitError.code === 'BELOW_LIMIT' ? ceil : floor
+    const nativeLimit = rawLimit == null ? undefined : round(rawLimit, 0)
     throw limitError.code === 'BELOW_LIMIT'
       ? new SwapBelowLimitError(swapInfo, nativeLimit, quoteFor)
       : new SwapAboveLimitError(swapInfo, nativeLimit, quoteFor)
@@ -346,13 +346,18 @@ These fields are decisions, not boilerplate:
 #### Bound provider amounts before signing
 
 `fromNativeAmount` comes from the provider's response and is about to become a
-signed spend, so bound it by what the user requested:
+signed spend, so it has to be the amount the user requested:
 
 ```typescript
-if (request.quoteFor === 'from' && gt(fromNativeAmount, request.nativeAmount)) {
-  throw new Error('Provider returned a source amount above the requested amount')
+if (request.quoteFor === 'from' && !eq(fromNativeAmount, request.nativeAmount)) {
+  throw new Error(
+    `Provider returned a source amount of ${fromNativeAmount} for a request of ${request.nativeAmount}`
+  )
 }
 ```
+
+A larger amount spends more than the user agreed to, and a smaller one is an
+order for a different swap.
 
 Bound **every** field the spend path consumes, not only the most obvious one: on
 a DeFi route that includes the token-approval amount and any native value on the
@@ -360,8 +365,9 @@ transaction. Compare each against a value in **its own units**: a native fee in
 wei compared against a token amount in token base units falsely rejects valid
 quotes.
 
-Only a `from` quote pins the source amount locally. On a reverse (`to`) quote the
-user pinned the receive amount, so there is nothing local to bound against.
+On a reverse (`to`) quote the user pinned the receive amount instead. Compare the
+order's receive amount with the request, and its source amount with the quote the
+order was created from.
 
 ### Step 8: API response validation
 
@@ -533,6 +539,7 @@ same conventions phrased as review rules.
 - [ ] The probe creates no order, or a comment explains why the provider makes
       that impossible
 - [ ] The probe's `spendInfo` sets `skipChecks: true`
+- [ ] The probe pays the user's own address, not another stand-in
 - [ ] The probe clamps rather than throwing `SwapAboveLimitError`
 
 **Errors**

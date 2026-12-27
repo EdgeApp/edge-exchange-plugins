@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- changed: (Swapter) Request the deposit range once per quote
+- fixed: Max ETH swaps to new deposit addresses with Houdini, NYM and Swapter after the Glamsterdam upgrade
+- fixed: Gas limit for ETH deposits with THORChain and Maya after the Glamsterdam upgrade
+- fixed: (Houdini) Show an amount-limit error when a quote is out of range
+- fixed: (Houdini, NYM, Swapter) Fail a quote after 30 seconds without a reply
+- fixed: (NYM) Tell region, limit, unsupported-pair and provider errors apart
+
 ## 2.65.1 (2026-12-27)
 
 - fixed: Rebuild the npm package from the released sources, because 2.65.0 was published with an outdated build that lacks newer swap plugins

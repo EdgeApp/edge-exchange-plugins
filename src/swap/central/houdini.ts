@@ -1,4 +1,4 @@
-import { add, ceil, floor, gt, lt, mul } from 'biggystring'
+import { add, ceil, div, floor, gt, lt, mul } from 'biggystring'
 import {
   asArray,
   asBoolean,
@@ -17,7 +17,6 @@ import {
 import {
   EdgeCorePluginOptions,
   EdgeCurrencyWallet,
-  EdgeFetchResponse,
   EdgeMemo,
   EdgeSpendInfo,
   EdgeSwapApproveOptions,
@@ -35,6 +34,7 @@ import {
 
 import { houdini as houdiniMapping } from '../../mappings/houdini'
 import { EdgeCurrencyPluginId } from '../../util/edgeCurrencyPluginIds'
+import { edgeServersOf } from '../../util/edgeServers'
 import {
   checkInvalidTokenIds,
   checkWhitelistedMainnetCodes,
@@ -50,10 +50,14 @@ import {
 import {
   convertRequest,
   denominationToNative,
+  fetchProvider,
+  fetchUsdRate,
   getAddress,
+  getTokenMultiplier,
   memoType,
   nativeToDenomination,
   promiseWithTimeout,
+  ProviderReply,
   snooze
 } from '../../util/utils'
 import { getUnifiedTransparentAddress } from '../../util/zcashUnifiedAddress'
@@ -88,7 +92,7 @@ const asInitOptions = asObject({
 // The order status page is on the app host, keyed by a query parameter. The
 // marketing site has no order route.
 const orderUri = 'https://app.houdini.com/order-details?houdiniId='
-const uri = 'https://api-partner.houdiniswap.com/v2/'
+export const HOUDINI_URI = 'https://api-partner.houdiniswap.com/v2/'
 
 // Houdini quotes/exchanges are keyed by an opaque token id, so destination
 // addresses pass straight through. Zcash is the lone exception: Houdini only
@@ -262,7 +266,7 @@ interface HoudiniFailure {
  * the top-level one, which is generic exactly when they are present. A body
  * that is not the envelope reports `endpoint`, the status and the raw text.
  */
-function readHoudiniFailure(
+export function readHoudiniFailure(
   endpoint: string,
   status: number,
   text: string
@@ -300,6 +304,18 @@ const asHoudiniRateLimitError = asMaybe(
     }).withRest
   )
 )
+
+/** The `quotes` codes for an amount outside every route's range. */
+export const AMOUNT_TOO_LOW_CODE = 'AMOUNT_TOO_LOW'
+export const AMOUNT_TOO_HIGH_CODE = 'QUOTE_OVER_LIMIT'
+
+/** The bound in "minimum is 10 USD" or "quote over 600000 USD". */
+const USD_LIMIT_REGEX = /(?:minimum is|over) (\d[\d,]*(?:\.\d+)?) USD/i
+
+/** The USD bound in a limit message, or `undefined` when it names none. */
+export function readUsdLimit(message: string): string | undefined {
+  return USD_LIMIT_REGEX.exec(message)?.[1].replace(/,/g, '')
+}
 
 // Backoff for a rate-limited call. Houdini is an aggregator whose per-pair
 // availability fluctuates, so a 429 must never be mistaken for a missing
@@ -347,6 +363,17 @@ export function rateLimitDelayMs(
  * 0.004214984832 (+0.012%).
  */
 const REVERSE_DEPOSIT_ALLOWANCE = '1.01'
+
+/** The least of a `from` request an order may ask the user to send. */
+const MIN_DEPOSIT_RATIO = '0.99'
+
+/**
+ * Houdini holds an amount to its USD limits at its own price. Converting at
+ * Edge's price needs room for the difference, or Houdini refuses the very
+ * amount the limit error suggests.
+ */
+const MIN_LIMIT_MARGIN = '1.01'
+const MAX_LIMIT_MARGIN = '0.99'
 
 /**
  * Houdini quotes live about a minute. `validUntil` is the API's own word on it
@@ -475,6 +502,7 @@ function floatToNativeAmount(
 export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
   const { io, log } = opts
   const { fetchCors = io.fetch } = io
+  const { ratesServersV3 } = edgeServersOf(opts.initOptions, log)
   const { apiKey, apiSecret, autobotUrl } = asInitOptions(opts.initOptions)
 
   const headers = {
@@ -496,11 +524,11 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
    * what actually arrived, and the payload is what a report needs to be
    * actionable. Prescribed by `src/swap/central/template.ts`.
    */
-  function cleanResponse<T>(cleaner: Cleaner<T>, raw: unknown): T {
+  function cleanResponse<T>(cleaner: Cleaner<T>, text: string): T {
     try {
-      return cleaner(raw)
+      return asJSON(cleaner)(text)
     } catch (error: unknown) {
-      log.warn('Unexpected Houdini API response:', JSON.stringify(raw))
+      log.warn('Unexpected Houdini API response:', text)
       throw error
     }
   }
@@ -509,7 +537,7 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
    * Every call to the partner API. Retries a rate-limited call behind the
    * window the API reports, and turns an exhausted retry budget into an error
    * that names the rate limit. Any other status is handed back untouched for
-   * the caller to interpret.
+   * the caller to interpret. The `callName` names the call in a timeout error.
    *
    * `validUntilMs` is the moment the thing being sent goes stale (a quote id
    * expires about 60s after it is issued). Waiting out a window that outlives
@@ -518,21 +546,25 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
    * then reporting an expired quote.
    */
   async function fetchHoudini(
+    callName: string,
     path: string,
     init: { method?: string; body?: string } = {},
     validUntilMs?: number
-  ): Promise<EdgeFetchResponse> {
+  ): Promise<ProviderReply> {
     for (let attempt = 0; ; ++attempt) {
-      const response = await fetchCors(uri + path, {
-        ...init,
-        headers,
-        corsBypass
-      })
-      if (response.status !== 429) return response
+      const reply = await fetchProvider(
+        `Houdini ${callName}`,
+        fetchCors,
+        HOUDINI_URI + path,
+        { ...init, headers, corsBypass }
+      )
+      if (reply.status !== 429) return reply
 
-      const text = await response.text()
-      const rateLimit = asHoudiniRateLimitError(text)
+      const rateLimit = asHoudiniRateLimitError(reply.text)
       if (attempt >= RATE_LIMIT_MAX_RETRIES) {
+        log.warn(
+          `Houdini ${callName} still rate limited after ${attempt + 1} attempts`
+        )
         throw new Error(RATE_LIMIT_MESSAGE)
       }
 
@@ -543,11 +575,6 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         )
         throw new Error(RATE_LIMIT_MESSAGE)
       }
-      log.warn(
-        `Houdini rate limited (${
-          rateLimit?.limit ?? '?'
-        }/window), retrying in ${delayMs}ms`
-      )
       await snooze(delayMs)
     }
   }
@@ -623,21 +650,18 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       contractAddress != null
         ? `tokens?chain=${chain}&address=${addressKey}&pageSize=100`
         : `tokens?chain=${chain}&mainnet=true&pageSize=100`
-    const response = await fetchHoudini(query)
+    const response = await fetchHoudini('tokens', query)
     if (!response.ok) {
       // Nothing is cached, and nothing is RETURNED either. Returning a miss
       // here would be indistinguishable from the provider answering "no such
       // token", so a bad minute at the API would read to the user as a pair
       // Houdini cannot route. Throwing names the real cause, the same way the
       // quote path surfaces its own failures.
-      const text = await response.text()
+      const { status, text } = response
       log.warn('Houdini tokens lookup error:', text)
-      throw new Error(`Houdini tokens returned ${response.status}: ${text}`)
+      throw new Error(`Houdini tokens returned ${status}: ${text}`)
     }
-    const { tokens } = cleanResponse(
-      asHoudiniTokensResponse,
-      await response.json()
-    )
+    const { tokens } = cleanResponse(asHoudiniTokensResponse, response.text)
 
     // The query already scopes the answer: `mainnet=true` is the catalogue's own
     // definition of a chain's coin, and `address=` names one contract. Testing
@@ -664,29 +688,31 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
    * the transaction to the order on Houdini's side, so a dropped call or a 5xx
    * is retried a few times first. A 4xx is the API refusing the report, and a
    * spent rate-limit budget has already waited out its own retries, so neither
-   * is tried again. Every failure line names the order and the transaction,
-   * which is the pair a manual report needs.
+   * is tried again. Only giving up is logged, naming the order and the
+   * transaction, which is the pair a manual report needs.
    */
   async function confirmDexTx(id: string, txHash: string): Promise<void> {
     for (let attempt = 1; attempt <= DEX_CONFIRM_MAX_ATTEMPTS; ++attempt) {
       let failure: string
       let retryable: boolean
       try {
-        const response = await fetchHoudini('dex/confirmTx', {
+        const response = await fetchHoudini('dex/confirmTx', 'dex/confirmTx', {
           method: 'POST',
           body: JSON.stringify({ id, txHash })
         })
         if (response.ok) return
-        failure = `${response.status} ${await response.text()}`
+        failure = `${response.status} ${response.text}`
         retryable = response.status >= 500
       } catch (error: unknown) {
         failure = String(error)
         retryable = !failure.includes(RATE_LIMIT_MESSAGE)
       }
-      log.warn(
-        `Houdini dex/confirmTx failed for order ${id}, tx ${txHash} (attempt ${attempt} of ${DEX_CONFIRM_MAX_ATTEMPTS}): ${failure}`
-      )
-      if (!retryable || attempt === DEX_CONFIRM_MAX_ATTEMPTS) return
+      if (!retryable || attempt === DEX_CONFIRM_MAX_ATTEMPTS) {
+        log.warn(
+          `Houdini dex/confirmTx failed for order ${id}, tx ${txHash} (attempt ${attempt} of ${DEX_CONFIRM_MAX_ATTEMPTS}): ${failure}`
+        )
+        return
+      }
       await snooze(DEX_CONFIRM_RETRY_DELAY_MS * attempt)
     }
   }
@@ -723,6 +749,50 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       `Autobot did not take the report for Houdini order ${orderId}, tx ${txHash}, confirming directly: ${failure}`
     )
     await confirmDexTx(orderId, txHash)
+  }
+
+  /**
+   * Houdini states an amount limit in USD, inside its message. Converts it to
+   * the asset the user is entering, or returns undefined when the message
+   * names no amount or there is no rate for the asset.
+   */
+  async function usdLimitToNative(
+    message: string,
+    wallet: EdgeCurrencyWallet,
+    tokenId: EdgeTokenId,
+    rounding: 'up' | 'down'
+  ): Promise<string | undefined> {
+    const usdLimit = readUsdLimit(message)
+    if (usdLimit == null) return undefined
+
+    const { pluginId } = wallet.currencyInfo
+    const assetName = `${pluginId} ${tokenId ?? 'native'}`
+    try {
+      const rate = await fetchUsdRate(
+        fetchCors,
+        ratesServersV3,
+        pluginId,
+        tokenId
+      )
+      if (rate == null) {
+        log.warn(`Houdini limit conversion found no rate for ${assetName}`)
+        return undefined
+      }
+
+      const native = div(
+        mul(usdLimit, getTokenMultiplier(wallet, tokenId)),
+        floatToDecimalString(rate),
+        18
+      )
+      return rounding === 'up'
+        ? ceil(mul(native, MIN_LIMIT_MARGIN), 0)
+        : floor(mul(native, MAX_LIMIT_MARGIN), 0)
+    } catch (error: unknown) {
+      log.warn(
+        `Houdini limit conversion failed for ${assetName}: ${String(error)}`
+      )
+      return undefined
+    }
   }
 
   const fetchSwapQuoteInner = async (
@@ -790,22 +860,40 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     // Fetch quotes and keep the best private route. Pricing by the receive
     // amount (`amountType=receive`) is only offered on fixed-rate quotes.
     const quoteResponse = await fetchHoudini(
+      'quotes',
       `quotes?amount=${exchangeAmount}&from=${fromTokenId}&to=${toTokenId}` +
         (reverseQuote ? '&amountType=receive&fixed=true' : '')
     )
     if (!quoteResponse.ok) {
-      // Surface the API's own human-readable message when it carries one
-      // (e.g. "Amount is too low, minimum is 25 USD") instead of raw JSON:
-      const { message } = readHoudiniFailure(
+      // Surface the API's own human-readable message when it carries one,
+      // instead of raw JSON:
+      const { code, message } = readHoudiniFailure(
         'quotes',
         quoteResponse.status,
-        await quoteResponse.text()
+        quoteResponse.text
       )
+      // A max probe over the ceiling still has a spendable amount to report:
+      if (probeOnly && code === AMOUNT_TOO_HIGH_CODE) return makeProbeOrder()
+
+      const isBelow = code === AMOUNT_TOO_LOW_CODE
+      if (isBelow || code === AMOUNT_TOO_HIGH_CODE) {
+        log(message)
+        const limit = await usdLimitToNative(
+          message,
+          reverseQuote ? toWallet : fromWallet,
+          reverseQuote ? request.toTokenId : request.fromTokenId,
+          isBelow ? 'up' : 'down'
+        )
+        if (limit != null) {
+          const LimitError = isBelow ? SwapBelowLimitError : SwapAboveLimitError
+          throw new LimitError(swapInfo, limit, reverseQuote ? 'to' : 'from')
+        }
+      }
       throw new Error(message)
     }
     const { quotes } = cleanResponse(
       asHoudiniQuotesResponse,
-      await quoteResponse.json()
+      quoteResponse.text
     )
 
     // A `max` probe deliberately quotes the full PRE-FEE balance to discover
@@ -1046,22 +1134,10 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       // That holds for an exchange route, whose deposit is a plain transfer. A
       // dex route is a contract call, and its target and calldata exist only
       // on a created order, so a probe whose best route is dex prices a
-      // transfer and reserves too little gas. A max request over a dex-only
+      // transfer and can reserve too little gas. A max request over a dex-only
       // pair therefore fails at `makeSpend` with insufficient funds, before
       // anything is signed, and an entered amount is the way through.
-      const best = inRangeQuotes[0]
-      usedQuote = best
-      return makeHoudiniOrder(
-        {
-          houdiniId: '',
-          depositAddress: fromAddress,
-          depositTag: undefined,
-          expires: undefined,
-          inAmount: best.amountIn ?? 0,
-          outAmount: best.amountOut
-        },
-        true
-      )
+      return makeProbeOrder()
     }
 
     for (const candidate of inRangeQuotes.slice(0, 3)) {
@@ -1078,18 +1154,19 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       }
       const orderResponse = await fetchHoudini(
         'exchanges',
+        'exchanges',
         { method: 'POST', body: JSON.stringify(orderBody) },
         quoteValidUntilMs(candidate)
       )
       if (orderResponse.ok) {
-        order = cleanResponse(asHoudiniOrder, await orderResponse.json())
+        order = cleanResponse(asHoudiniOrder, orderResponse.text)
         usedQuote = candidate
         break
       }
       const failure = readHoudiniFailure(
         'exchange',
         orderResponse.status,
-        await orderResponse.text()
+        orderResponse.text
       )
       lastError = failure.message
       if (
@@ -1104,9 +1181,32 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     }
     return makeHoudiniOrder(order)
 
+    /**
+     * A plain transfer of the whole request to the user's own address, for
+     * `getMaxSwappable` to price. It is NEVER broadcast. Engines reject a spend
+     * to their own address with `SpendToSelfError` (every EVM chain, where the
+     * public key IS the address), which would fail every max swap, so this
+     * spend skips those checks. The real orders below keep them all.
+     */
+    function makeProbeOrder(): SwapOrder {
+      return {
+        request,
+        spendInfo: {
+          tokenId: request.fromTokenId,
+          spendTargets: [
+            { nativeAmount: request.nativeAmount, publicAddress: fromAddress }
+          ],
+          networkFeeOption: 'high',
+          skipChecks: true,
+          assetAction: { assetActionType: 'swap' }
+        },
+        swapInfo,
+        fromNativeAmount: request.nativeAmount
+      }
+    }
+
     function makeHoudiniOrder(
-      order: ReturnType<typeof asHoudiniOrder>,
-      isProbe: boolean = false
+      order: ReturnType<typeof asHoudiniOrder>
     ): SwapOrder {
       // Both amounts round DOWN: the deposit so it never exceeds what the user
       // asked to send, and the receive amount so the figure shown is never
@@ -1146,6 +1246,16 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
           'Houdini returned a deposit amount above the requested amount'
         )
       }
+      // A much smaller deposit is an order for some other amount. The allowance
+      // covers the provider's own rounding:
+      if (
+        request.quoteFor === 'from' &&
+        lt(fromNativeAmount, mul(request.nativeAmount, MIN_DEPOSIT_RATIO))
+      ) {
+        throw new Error(
+          'Houdini returned a deposit amount below the requested amount'
+        )
+      }
 
       const memos: EdgeMemo[] =
         order.depositTag == null
@@ -1167,15 +1277,6 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         ],
         memos,
         networkFeeOption: 'high',
-        // The probe spend is NEVER broadcast: it exists only so
-        // `getMaxSpendable` can price the network fee before a real order (and
-        // its deposit address) exists, so it targets the user's OWN from-chain
-        // address. Engines that compare the spend target against their own
-        // public key reject that with `SpendToSelfError` (every EVM chain,
-        // where the public key IS the address), and that error escapes
-        // `getMaxSwappable` and fails every max swap from an EVM wallet. The
-        // real order below keeps all checks.
-        ...(isProbe ? { skipChecks: true } : {}),
         assetAction: {
           assetActionType: 'swap'
         },
@@ -1245,6 +1346,7 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     ): Promise<ReturnType<typeof asHoudiniDexOrder> | undefined> {
       const orderResponse = await fetchHoudini(
         'exchanges',
+        'exchanges',
         {
           method: 'POST',
           body: JSON.stringify({
@@ -1261,14 +1363,11 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         const { message } = readHoudiniFailure(
           'exchange',
           orderResponse.status,
-          await orderResponse.text()
+          orderResponse.text
         )
         throw new Error(message)
       }
-      const dexOrder = cleanResponse(
-        asHoudiniDexOrder,
-        await orderResponse.json()
-      )
+      const dexOrder = cleanResponse(asHoudiniDexOrder, orderResponse.text)
       const { offChain = false, to, data, value } = dexOrder.metadata
       if (offChain || to == null || data == null || value == null) {
         lastError = 'Houdini: this route needs a step Edge cannot sign'
@@ -1283,13 +1382,18 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     ): HoudiniOrder {
       const { to = '', data = '', value = '0' } = dexOrder.metadata
 
-      // TRUST BOUNDARY, as for a deposit: the value is signed below, so it may
-      // not exceed what the user asked to send. A dex route is taken on a
+      // TRUST BOUNDARY, as for a deposit: the value is signed below, so it has
+      // to match what the user asked to send. A dex route is taken on a
       // send-priced request only, so the request's own amount is the bound.
       const fromNativeAmount = add(String(value), '0')
       if (gt(fromNativeAmount, request.nativeAmount)) {
         throw new Error(
           'Houdini returned a transaction value above the requested amount'
+        )
+      }
+      if (lt(fromNativeAmount, mul(request.nativeAmount, MIN_DEPOSIT_RATIO))) {
+        throw new Error(
+          'Houdini returned a transaction value below the requested amount'
         )
       }
       const toNativeAmount = floatToNativeAmount(

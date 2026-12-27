@@ -36,7 +36,7 @@ The most expensive recurring bug class. Edge amounts (`nativeAmount`,
 units**. Provider APIs almost always speak **decimal denominated** amounts.
 
 - Convert at the boundary with `nativeToDenomination` / `denominationToNative`
-  from `src/util/swapHelpers.ts`, and round the result to a whole atomic unit.
+  from `src/util/utils.ts`, and round the result to a whole atomic unit.
   `denominationToNative` is a plain multiply, so it can return a fraction.
 - Round a minimum **up** and a maximum or receive amount **down**, so no
   rounding widens the range the provider actually accepts.

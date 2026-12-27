@@ -21,6 +21,8 @@ const HYPE_ADDRESS = '0x2B3c4D5e6F7a8B9c0D1e2F3a4B5c6D7e8F9a0B1c'
 
 /** What the Ethereum engine holds back for the network fee. */
 const ETH_FEE = '196600000000000'
+/** What the same transfer costs when it creates the recipient's account. */
+const NEW_ACCOUNT_ETH_FEE = '1966000000000000'
 
 /**
  * The pair's live range in ETH, and the same bounds in native wei. Both bounds
@@ -79,7 +81,10 @@ const makeFakeWallet = (opts: FakeWalletOpts): EdgeCurrencyWallet => {
     async getMaxSpendable(spendInfo: EdgeSpendInfo) {
       spendLog.push(spendInfo)
       const balance = balanceMap.get(spendInfo.tokenId) ?? '0'
-      return spendInfo.tokenId == null ? sub(balance, ETH_FEE) : balance
+      if (spendInfo.tokenId != null) return balance
+      // Only the wallet's own address has an account on this fake chain:
+      const isNewAccount = spendInfo.spendTargets[0].publicAddress !== address
+      return sub(balance, isNewAccount ? NEW_ACCOUNT_ETH_FEE : ETH_FEE)
     },
     async makeSpend(spendInfo: EdgeSpendInfo): Promise<EdgeTransaction> {
       spendLog.push(spendInfo)
@@ -101,6 +106,8 @@ interface FakeIoLog {
   uris: string[]
   /** Parsed request bodies sent to the create endpoint. */
   createBodies: Array<Record<string, any>>
+  /** What the plugin logged, with warnings marked. */
+  lines: string[]
 }
 
 /**
@@ -198,15 +205,29 @@ const makeFakeIo = (
 const makePlugin = (
   log: FakeIoLog,
   createError: CreateError = null,
-  emptyCoins: boolean = false
+  emptyCoins: boolean = false,
+  io: { fetchCors: Function } = makeFakeIo(log, createError, emptyCoins)
 ): EdgeSwapPlugin =>
   makeSwapterPlugin(({
-    io: makeFakeIo(log, createError, emptyCoins),
+    io,
     initOptions: { apiKey: 'test-key' },
-    log: { warn() {} }
+    log: Object.assign(
+      (...args: unknown[]) => {
+        log.lines.push(args.map(String).join(' '))
+      },
+      {
+        warn: (...args: unknown[]) => {
+          log.lines.push(`warn ${args.map(String).join(' ')}`)
+        }
+      }
+    )
   } as unknown) as EdgeCorePluginOptions)
 
-const makeLog = (): FakeIoLog => ({ uris: [], createBodies: [] })
+const makeLog = (): FakeIoLog => ({
+  uris: [],
+  createBodies: [],
+  lines: []
+})
 
 const makeEthWallet = (
   balanceMap?: Map<string | null, string>,
@@ -342,12 +363,96 @@ describe('swapter', function () {
       fromNativeAmount: string
     }
 
-    assert.equal(quote.fromNativeAmount, sub(balance, ETH_FEE))
-    // The fee-estimation probe targets the user's own address, so it must opt
-    // out of the engine's spend checks; the real order must not.
+    // The deposit address may be new, so the probe must not price the user's
+    // own, existing address.
+    assert.equal(quote.fromNativeAmount, sub(balance, NEW_ACCOUNT_ETH_FEE))
     const [probeSpend] = spendLog
     assert.equal(probeSpend.skipChecks, true)
-    assert.equal(probeSpend.spendTargets[0].publicAddress, ETH_ADDRESS)
+    assert.notEqual(probeSpend.spendTargets[0].publicAddress, ETH_ADDRESS)
+  })
+
+  it('asks for the deposit range once per swap request', async function () {
+    const countRangeCalls = (log: FakeIoLog): number =>
+      log.uris.filter(uri => uri.endsWith('/adapter/edge/swap/deposit-range'))
+        .length
+
+    const maxLog = makeLog()
+    await fetchQuote(
+      makePlugin(maxLog),
+      makeRequest('0', {
+        fromWallet: makeEthWallet(new Map([[null, '1000000000000000000']])),
+        quoteFor: 'max'
+      })
+    )
+    assert.equal(countRangeCalls(maxLog), 1)
+
+    // The fixed-rate create fails, and the plugin then tries a floating one:
+    const floatLog = makeLog()
+    await expectError(
+      fetchQuote(
+        makePlugin(floatLog, { error: { code: 'internal' } }),
+        makeRequest(IN_RANGE_NATIVE)
+      )
+    )
+    assert.lengthOf(floatLog.createBodies, 2)
+    assert.equal(countRangeCalls(floatLog), 1)
+  })
+
+  it('declines a reverse quote without creating an order', async function () {
+    const log = makeLog()
+    const error = await expectError(
+      fetchQuote(
+        makePlugin(log),
+        makeRequest(IN_RANGE_NATIVE, { quoteFor: 'to' })
+      )
+    )
+    assert.equal(error.name, 'SwapCurrencyError')
+    assert.lengthOf(log.createBodies, 0)
+  })
+
+  it('warns once while the asset list cannot be refreshed', async function () {
+    const log = makeLog()
+    const io = makeFakeIo(log)
+    const emptyIo = makeFakeIo(log, null, true)
+    let isDown = false
+    const fetchCors = (uri: string, opts: object): unknown =>
+      (isDown ? emptyIo : io).fetchCors(uri, opts)
+    const plugin = makePlugin(log, null, false, { fetchCors })
+
+    const realNow = Date.now
+    const start = realNow()
+    let hours = 0
+    Date.now = () => start + hours * 60 * 60 * 1000
+    try {
+      await fetchQuote(plugin, makeRequest(IN_RANGE_NATIVE))
+      assert.deepEqual(log.lines, [])
+
+      // The old list keeps quotes working through the outage:
+      hours = 100
+      isDown = true
+      await fetchQuote(plugin, makeRequest(IN_RANGE_NATIVE))
+      await fetchQuote(plugin, makeRequest(IN_RANGE_NATIVE))
+      assert.lengthOf(log.lines, 1)
+      assert.include(log.lines[0], 'warn Swapter: Error updating')
+
+      isDown = false
+      await fetchQuote(plugin, makeRequest(IN_RANGE_NATIVE))
+      assert.lengthOf(log.lines, 2)
+      assert.include(log.lines[1], 'updated again')
+    } finally {
+      Date.now = realNow
+    }
+  })
+
+  it('shares one asset list refresh between overlapping quotes', async function () {
+    const log = makeLog()
+    const plugin = makePlugin(log)
+    await Promise.all([
+      fetchQuote(plugin, makeRequest(IN_RANGE_NATIVE)),
+      fetchQuote(plugin, makeRequest(IN_RANGE_NATIVE))
+    ])
+    const refreshes = log.uris.filter(uri => uri.endsWith('/data/coins'))
+    assert.lengthOf(refreshes, 1)
   })
 
   it('maps the create above-maximum code to an above-limit error', async function () {

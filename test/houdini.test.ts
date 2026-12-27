@@ -34,6 +34,7 @@ import {
   quoteValidUntilMs,
   rateLimitDelayMs
 } from '../src/swap/central/houdini'
+import { EXAMPLE_RATES_V3 } from './fakeEdgeServers'
 import { asTestConfig } from './testconfig'
 
 const config = makeConfig(asTestConfig, './testconfig.json')
@@ -151,7 +152,10 @@ interface SpendCapture {
   memos?: EdgeMemo[]
   savedAction?: unknown
   /** The spendInfo `getMaxSwappable` priced, so the probe can be asserted. */
-  maxSpendInfo?: { skipChecks?: boolean }
+  maxSpendInfo?: {
+    skipChecks?: boolean
+    spendTargets: Array<{ publicAddress: string }>
+  }
 }
 
 const makeFakeWallet = (
@@ -523,6 +527,9 @@ interface ScriptedQuote {
   requiresApproval?: boolean
 }
 
+/** The scripted EVM source wallet's own address. */
+const EVM_OWN_ADDRESS = '0x1111111111111111111111111111111111111111'
+
 /** The router a scripted dex order asks the source wallet to call. */
 const DEX_ROUTER = '0x3333333333333333333333333333333333333333'
 
@@ -540,6 +547,8 @@ interface Script {
    * rate-limits once.
    */
   quoteStatuses?: number[]
+  /** An error body every `quotes` call answers with (status 422). */
+  quoteError?: unknown
   /**
    * Chains the provider lists tokens for but serves no native coin on. The
    * token list still answers 200 for them, it just holds nothing that matches,
@@ -594,6 +603,14 @@ interface Script {
   autobotStatuses?: number[]
   /** Autobot's report call fails without an answer, as on a network error. */
   autobotThrows?: boolean
+  /** Answer only the first `quotes` call with `quoteError`. */
+  quoteErrorOnce?: boolean
+  /** The USD rate the rates server gives for every asset, or none. */
+  usdRate?: number
+  /** The HTTP status of the rates server's answer. */
+  ratesStatus?: number
+  /** The `ratesServersV3` init option. Left out, it is Edge's own servers. */
+  ratesServersV3?: string[]
   /** Leave `autobotUrl` out of the init options. */
   noAutobot?: boolean
 }
@@ -604,6 +621,8 @@ interface ScriptedRun {
   quoteUrls: string[]
   /** Every `tokens` URL requested, in order, to prove lookups are cached. */
   tokenUrls: string[]
+  /** Every rates server URL requested, in order. */
+  ratesUrls: string[]
   /** Every `exchanges` body posted, in order. */
   orderBodies: string[]
   /** Every `dex/confirmTx` body posted, in order. */
@@ -626,6 +645,11 @@ const makeScriptedPlugin = (script: Script): ScriptedRun => {
   const {
     nativeAddress,
     quotes,
+    quoteError,
+    quoteErrorOnce = false,
+    usdRate,
+    ratesStatus = 200,
+    ratesServersV3,
     quoteStatuses = [200],
     unservedChains = [],
     chainAliases = {},
@@ -644,6 +668,7 @@ const makeScriptedPlugin = (script: Script): ScriptedRun => {
     plugin: (undefined as unknown) as ReturnType<typeof makeHoudiniPlugin>,
     quoteUrls: [],
     tokenUrls: [],
+    ratesUrls: [],
     orderBodies: [],
     confirmBodies: [],
     autobotBodies: [],
@@ -676,6 +701,14 @@ const makeScriptedPlugin = (script: Script): ScriptedRun => {
       const autobotStatus =
         autobotStatuses[Math.min(autobotCall++, autobotStatuses.length - 1)]
       return reply(autobotStatus, autobotStatus === 200 ? {} : 'report failed')
+    }
+
+    if (url.endsWith('/v3/rates')) {
+      run.ratesUrls.push(url)
+      const { targetFiat, crypto } = JSON.parse(opts.body ?? '{}')
+      const rows = crypto.map((row: object) => ({ ...row, rate: usdRate }))
+      if (ratesStatus !== 200) return reply(ratesStatus, 'rates are down')
+      return reply(200, { targetFiat, crypto: rows, fiat: [] })
     }
 
     const path = url.slice(url.indexOf('/v2/') + 4)
@@ -724,6 +757,9 @@ const makeScriptedPlugin = (script: Script): ScriptedRun => {
           windowMs: 60000,
           ...(retryAfter == null ? {} : { retryAfter })
         })
+      }
+      if (quoteError != null && !(quoteErrorOnce && quoteCall > 1)) {
+        return reply(422, quoteError)
       }
       return reply(200, { quotes })
     }
@@ -799,6 +835,7 @@ const makeScriptedPlugin = (script: Script): ScriptedRun => {
     initOptions: {
       apiKey: 'SCRIPTED',
       apiSecret: 'SCRIPTED',
+      ratesServersV3,
       ...(noAutobot ? {} : { autobotUrl: 'https://autobot-wusa1.edge.app' })
     },
     io: { fetch: scriptedFetch, fetchCors: scriptedFetch },
@@ -820,7 +857,7 @@ describe('houdini offline behaviors', function () {
       pluginId: 'sonic',
       currencyCode: 'S',
       decimals: 18,
-      address: '0x1111111111111111111111111111111111111111',
+      address: EVM_OWN_ADDRESS,
       balance: SONIC_NATIVE_AMOUNT,
       evmChainId: 146
     },
@@ -986,9 +1023,7 @@ describe('houdini offline behaviors', function () {
 
     const orderBody = JSON.parse(run.orderBodies[0])
     expect(orderBody.quoteId).equals('q-dex')
-    expect(orderBody.addressFrom).equals(
-      '0x1111111111111111111111111111111111111111'
-    )
+    expect(orderBody.addressFrom).equals(EVM_OWN_ADDRESS)
     expect(capture.depositAddress).equals(DEX_ROUTER)
     expect(capture.nativeAmount).equals(SONIC_NATIVE_AMOUNT)
     expect(capture.memos).deep.equals([{ type: 'hex', value: 'abcdef' }])
@@ -1073,11 +1108,10 @@ describe('houdini offline behaviors', function () {
     await quote.approve()
     expect(run.confirmBodies.length).equals(2)
     expect(run.confirmBodies[1]).equals(run.confirmBodies[0])
-    // The failed attempt names the order and the transaction:
-    const failures = run.warnings.filter(line => line.includes('confirmTx'))
-    expect(failures.length).equals(1)
-    expect(failures[0]).contains('order-q-dex')
-    expect(failures[0]).contains('0xtxhash')
+    // The retry worked, so there is nothing to report:
+    expect(
+      run.warnings.filter(line => line.includes('confirmTx')).length
+    ).equals(0)
   })
 
   it('completes the send when a dex confirmation never lands', async function () {
@@ -1093,9 +1127,11 @@ describe('houdini offline behaviors', function () {
     const result = await quote.approve()
     expect(result.transaction.txid).equals('0xtxhash')
     expect(run.confirmBodies.length).equals(3)
-    expect(
-      run.warnings.filter(line => line.includes('confirmTx')).length
-    ).equals(3)
+    // Giving up is reported once, naming the order and the transaction:
+    const failures = run.warnings.filter(line => line.includes('confirmTx'))
+    expect(failures.length).equals(1)
+    expect(failures[0]).contains('order-q-dex')
+    expect(failures[0]).contains('0xtxhash')
   })
 
   it('does not retry a direct dex confirmation the provider refused', async function () {
@@ -1162,6 +1198,27 @@ describe('houdini offline behaviors', function () {
       error = caught
     })
     expect(String(error)).contains('above the requested amount')
+  })
+
+  it('holds a dex transaction value to 99% of the requested amount', async function () {
+    const atBound = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [dexQuote],
+      dexMetadata: { value: '1287000000000000000000' }
+    })
+    await quoteSonicToStellar(atBound)
+    expect(capture.nativeAmount).equals('1287000000000000000000')
+
+    const below = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [dexQuote],
+      dexMetadata: { value: '1286999999999999999999' }
+    })
+    const error = await quoteSonicToStellar(below).then(
+      () => undefined,
+      (error: unknown) => error
+    )
+    expect(String(error)).contains('below the requested amount')
   })
 
   it('allows a private same-asset swap, which is this provider main flow', async function () {
@@ -1285,6 +1342,109 @@ describe('houdini offline behaviors', function () {
     expect(Date.now() - start).is.lessThan(5000)
     // And it did not burn the remaining candidates on the same dead window:
     expect(run.orderBodies.length).equals(1)
+  })
+
+  // Bodies recorded from the live API, which names its bound in USD only.
+  const tooLowError = {
+    code: 'AMOUNT_TOO_LOW',
+    fields: {},
+    message: 'Amount is too low, minimum is 10 USD'
+  }
+  const overLimitError = {
+    code: 'QUOTE_OVER_LIMIT',
+    fields: {},
+    message: 'Unable to perform exchange, quote over 600000 USD'
+  }
+
+  it('converts a USD quote limit to the asset the user is entering', async function () {
+    // The minimum gains 1% and rounds up, and the maximum loses 1% and rounds
+    // down, because Houdini checks the amount at its own price.
+    const cases = [
+      [tooLowError, 'from', 'SwapBelowLimitError', '3366666666666666667'],
+      [tooLowError, 'to', 'SwapBelowLimitError', '33666667'],
+      [
+        overLimitError,
+        'from',
+        'SwapAboveLimitError',
+        '198000000000000000000000'
+      ],
+      [overLimitError, 'to', 'SwapAboveLimitError', '1980000000000']
+    ] as const
+    for (const [quoteError, quoteFor, name, limit] of cases) {
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: [],
+        quoteError,
+        usdRate: 3
+      })
+      const error = await quoteSonicToStellar(run, { quoteFor }).then(
+        () => undefined,
+        (error: unknown) =>
+          error as Error & {
+            direction?: string
+            nativeMin?: string
+            nativeMax?: string
+          }
+      )
+      expect(error?.name).equals(name)
+      expect(error?.direction).equals(quoteFor)
+      expect(error?.nativeMin ?? error?.nativeMax).equals(limit)
+    }
+  })
+
+  it('asks the rates servers from the init options', async function () {
+    const run = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [],
+      quoteError: tooLowError,
+      usdRate: 3,
+      ratesServersV3: [EXAMPLE_RATES_V3]
+    })
+    await quoteSonicToStellar(run).catch(() => undefined)
+    expect(run.ratesUrls).deep.equals([`${EXAMPLE_RATES_V3}/v3/rates`])
+  })
+
+  it('reads a USD limit with thousands separators and decimals', async function () {
+    const run = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [],
+      quoteError: {
+        ...tooLowError,
+        message: 'Amount is too low, minimum is 1,234,567.50 USD'
+      },
+      usdRate: 1
+    })
+    const error = await quoteSonicToStellar(run).then(
+      () => undefined,
+      (error: unknown) => error as Error & { nativeMin?: string }
+    )
+    // 1,234,567.50 plus 1%:
+    expect(error?.nativeMin).equals('1246913175000000000000000')
+  })
+
+  it('shows the USD limit message when there is no rate to convert it', async function () {
+    const cases = [
+      [200, 'found no rate for sonic native'],
+      [
+        500,
+        'failed for sonic native: Error: Rates server error 500: "rates are'
+      ]
+    ] as const
+    for (const [ratesStatus, warning] of cases) {
+      const run = makeScriptedPlugin({
+        nativeAddress: '',
+        quotes: [],
+        quoteError: tooLowError,
+        ratesStatus
+      })
+      const error = await quoteSonicToStellar(run).then(
+        () => undefined,
+        (error: unknown) => error as Error
+      )
+      expect(error?.name).equals('Error')
+      expect(error?.message).contains('minimum is 10 USD')
+      expect(run.warnings.join()).contains(warning)
+    }
   })
 
   it('reads the field message out of a validation failure', async function () {
@@ -1507,6 +1667,37 @@ describe('houdini offline behaviors', function () {
     await quoteSonicToStellar(run, { quoteFor: 'max' })
 
     expect(capture.maxSpendInfo?.skipChecks).equals(true)
+    expect(capture.maxSpendInfo?.spendTargets[0].publicAddress).equals(
+      EVM_OWN_ADDRESS
+    )
+  })
+
+  it('prices a max ETH swap against an address with no account', async function () {
+    // Creating the recipient's account costs extra gas on Ethereum, and a
+    // deposit address may be new, so the probe cannot price the user's own
+    // address there.
+    const ethWallet = makeFakeWallet(
+      {
+        pluginId: 'ethereum',
+        currencyCode: 'ETH',
+        decimals: 18,
+        address: EVM_OWN_ADDRESS,
+        balance: SONIC_NATIVE_AMOUNT,
+        evmChainId: 1
+      },
+      capture
+    )
+    const run = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [privateQuote]
+    })
+    await quoteSonicToStellar(run, { fromWallet: ethWallet, quoteFor: 'max' })
+
+    const probeAddress = capture.maxSpendInfo?.spendTargets[0].publicAddress
+    expect(probeAddress).matches(/^0x[0-9a-f]{40}$/)
+    expect(probeAddress).not.equals(EVM_OWN_ADDRESS)
+    expect(capture.depositAddress).equals('DEPOSIT_ADDRESS')
+    expect(run.orderBodies[0]).contains(EVM_OWN_ADDRESS)
   })
 
   it('clamps an above-limit balance on the max probe instead of throwing', async function () {
@@ -1520,7 +1711,7 @@ describe('houdini offline behaviors', function () {
         pluginId: 'sonic',
         currencyCode: 'S',
         decimals: 18,
-        address: '0x1111111111111111111111111111111111111111',
+        address: EVM_OWN_ADDRESS,
         balance: SONIC_NATIVE_AMOUNT,
         maxSpendable: '900000000000000000000'
       },
@@ -1549,6 +1740,55 @@ describe('houdini offline behaviors', function () {
     )
     expect(quote.pluginId).equals('houdini')
     expect(quote.fromNativeAmount).equals('900000000000000000000')
+  })
+
+  it('prices a max swap Houdini will not quote for the whole balance', async function () {
+    const run = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [privateQuote],
+      quoteError: overLimitError,
+      quoteErrorOnce: true
+    })
+    const quote = await quoteSonicToStellar(run, { quoteFor: 'max' })
+
+    expect(quote.pluginId).equals('houdini')
+    expect(run.quoteUrls.length).equals(2)
+    expect(run.orderBodies.length).equals(1)
+  })
+
+  it('refuses an order whose deposit amount is well below the request', async function () {
+    const run = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [privateQuote],
+      orderOverrides: { inAmount: 650 }
+    })
+    const error = await quoteSonicToStellar(run).then(
+      () => undefined,
+      (error: unknown) => error
+    )
+    expect(String(error)).contains('below the requested amount')
+  })
+
+  it('holds a deposit amount to 99% of the request', async function () {
+    // The request is for 1300, and 99% of that is 1287:
+    const atBound = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [privateQuote],
+      orderOverrides: { inAmount: 1287 }
+    })
+    const quote = await quoteSonicToStellar(atBound)
+    expect(quote.fromNativeAmount).equals('1287000000000000000000')
+
+    const below = makeScriptedPlugin({
+      nativeAddress: '',
+      quotes: [privateQuote],
+      orderOverrides: { inAmount: 1286.9 }
+    })
+    const error = await quoteSonicToStellar(below).then(
+      () => undefined,
+      (error: unknown) => error
+    )
+    expect(String(error)).contains('below the requested amount')
   })
 
   it('refuses an order whose deposit amount exceeds the request', async function () {
@@ -1925,7 +2165,7 @@ describe('houdini offline behaviors', function () {
 
     expect(quote.pluginId).equals('houdini')
     expect(run.quoteUrls.length).equals(2)
-    expect(run.warnings.join(' ')).contains('rate limited')
+    expect(run.warnings.length).equals(0)
   })
 
   it('names the rate limit rather than the route once retries are spent', async function () {
@@ -1947,5 +2187,8 @@ describe('houdini offline behaviors', function () {
     expect(String(error)).does.not.contain('SwapCurrencyError')
     // Three retries on top of the first attempt, then it gives up:
     expect(run.quoteUrls.length).equals(4)
+    expect(run.warnings).deep.equals([
+      'Houdini quotes still rate limited after 4 attempts'
+    ])
   })
 })

@@ -16,6 +16,7 @@ import {
   JsonObject,
   SwapCurrencyError
 } from 'edge-core-js/types'
+import { ethers } from 'ethers'
 
 import {
   EdgeSwapRequestPlugin,
@@ -30,6 +31,15 @@ const likeKindAssets = [
   ['ETH', 'WETH'],
   ['USDC', 'USDT', 'DAI']
 ]
+
+/**
+ * Chains where a native transfer that creates its recipient's account costs
+ * extra gas (EIP-2780).
+ */
+const NEW_ACCOUNT_GAS_PLUGIN_IDS = new Set<EdgeCurrencyPluginId>([
+  'ethereum',
+  'sepolia'
+])
 
 /**
  * Ensures that a date is in the future by at least the given amount.
@@ -242,6 +252,36 @@ export async function makeSwapPluginQuote(
   return out
 }
 
+/**
+ * Picks the address `getMaxSwappable` prices its spend against. A probe that has
+ * no deposit address yet pays the wallet's own address, which has the right
+ * format on every chain. It also has a balance, so the engine prices a transfer
+ * to an existing account. A deposit address is often new, so where that costs
+ * more this returns an address with no account instead.
+ */
+const getMaxSpendAddress = async (
+  request: EdgeSwapRequestPlugin,
+  publicAddress?: string
+): Promise<string | undefined> => {
+  const { fromTokenId, fromWallet } = request
+  const chargesNewAccountGas = NEW_ACCOUNT_GAS_PLUGIN_IDS.has(
+    fromWallet.currencyInfo.pluginId as EdgeCurrencyPluginId
+  )
+  if (publicAddress == null || fromTokenId != null || !chargesNewAccountGas) {
+    return publicAddress
+  }
+
+  const target = publicAddress.toLowerCase()
+  const ownAddresses = await fromWallet.getAddresses({ tokenId: null })
+  const isOwnAddress = ownAddresses.some(
+    address => address.publicAddress.toLowerCase() === target
+  )
+  if (!isOwnAddress) return publicAddress
+
+  // The last 20 bytes of a hash, so nobody holds a key for this address:
+  return ethers.utils.hexDataSlice(ethers.utils.id(target), 12)
+}
+
 export const getMaxSwappable = async <T extends any[]>(
   fetchSwap: (request: EdgeSwapRequestPlugin, ...args: T) => Promise<SwapOrder>,
   request: EdgeSwapRequestPlugin,
@@ -263,7 +303,12 @@ export const getMaxSwappable = async <T extends any[]>(
   // fall back to using the full balance (minus any preTx fees if applicable).
   if (hasSpendInfo) {
     // Then use getMaxSpendable with the partner's address
-    delete swapOrder.spendInfo.spendTargets[0].nativeAmount
+    const [spendTarget] = swapOrder.spendInfo.spendTargets
+    delete spendTarget.nativeAmount
+    spendTarget.publicAddress = await getMaxSpendAddress(
+      requestCopy,
+      spendTarget.publicAddress
+    )
     let maxAmount = await fromWallet.getMaxSpendable(swapOrder.spendInfo)
 
     // Subtract fee from pretx

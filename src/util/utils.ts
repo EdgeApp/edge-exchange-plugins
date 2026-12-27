@@ -1,4 +1,5 @@
 import { add, div, gt, max, mul, round } from 'biggystring'
+import { asJSON } from 'cleaners'
 import {
   EdgeCurrencyWallet,
   EdgeFetchFunction,
@@ -10,21 +11,65 @@ import {
   EdgeTokenId
 } from 'edge-core-js/types'
 
-import { EdgeSwapRequestPlugin } from '../swap/types'
+import { asV3RatesParams, EdgeSwapRequestPlugin } from '../swap/types'
 import { getCodes } from './swapHelpers'
 
 export interface QueryParams {
   [key: string]: string | number | boolean | null
 }
 
+/**
+ * How long a provider gets to answer one quote or order call. A provider that
+ * never answers must fail its own quote, not hold up the whole request.
+ */
+export const PROVIDER_TIMEOUT_MS = 30000
+
 export const promiseWithTimeout = async <T>(
   promise: Promise<T>,
   timeoutMs: number = 5000
 ): Promise<T> => {
   return await new Promise((resolve, reject) => {
-    promise.then(v => resolve(v)).catch(e => reject(e))
-    setTimeout(() => reject(new Error('PROMISE_TIMEOUT')), timeoutMs)
+    const timer = setTimeout(
+      () => reject(new Error('PROMISE_TIMEOUT')),
+      timeoutMs
+    )
+    promise.then(resolve, reject).finally(() => clearTimeout(timer))
   })
+}
+
+export interface ProviderReply {
+  ok: boolean
+  status: number
+  text: string
+}
+
+/**
+ * Makes one provider call and reads its body, all within
+ * `PROVIDER_TIMEOUT_MS`. A provider can also stall after sending its headers,
+ * so the body counts against the same limit. The `callName`, such as
+ * "NYM quote", names the call in the timeout error, which core logs.
+ */
+export const fetchProvider = async (
+  callName: string,
+  fetch: EdgeFetchFunction,
+  uri: string,
+  init?: EdgeFetchOptions
+): Promise<ProviderReply> => {
+  const readReply = async (): Promise<ProviderReply> => {
+    const response = await fetch(uri, init)
+    const text = await response.text()
+    return { ok: response.ok, status: response.status, text }
+  }
+  return await promiseWithTimeout(readReply(), PROVIDER_TIMEOUT_MS).catch(
+    (error: unknown) => {
+      if (error instanceof Error && error.message === 'PROMISE_TIMEOUT') {
+        throw new Error(
+          `${callName} timed out after ${PROVIDER_TIMEOUT_MS / 1000} seconds`
+        )
+      }
+      throw error
+    }
+  )
 }
 
 //
@@ -172,6 +217,49 @@ export const fetchRatesV3 = async (
   timeout?: number
 ): Promise<EdgeFetchResponse> => {
   return await multiFetch(fetch, servers, path, options, timeout)
+}
+
+/**
+ * The current USD price of one whole coin, or undefined when the rates servers
+ * have none. `serverTimeoutMs` is how long one server gets before the next is
+ * asked too, and the whole lookup, body included, gets room for all of them.
+ */
+export const fetchUsdRate = async (
+  fetch: EdgeFetchFunction,
+  servers: readonly string[],
+  pluginId: string,
+  tokenId: EdgeTokenId,
+  serverTimeoutMs: number = 5000
+): Promise<number | undefined> => {
+  const readRate = async (): Promise<number | undefined> => {
+    const response = await fetchRatesV3(
+      fetch,
+      servers,
+      'v3/rates',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetFiat: 'USD',
+          crypto: [
+            { isoDate: new Date().toISOString(), asset: { pluginId, tokenId } }
+          ],
+          fiat: []
+        })
+      },
+      serverTimeoutMs
+    )
+    const text = await response.text()
+    if (!response.ok) {
+      throw new Error(`Rates server error ${response.status}: ${text}`)
+    }
+    const rate = asJSON(asV3RatesParams)(text).crypto[0]?.rate
+    return rate != null && rate > 0 ? rate : undefined
+  }
+  return await promiseWithTimeout(
+    readRate(),
+    serverTimeoutMs * (servers.length + 1)
+  )
 }
 
 export const prettyLogObject = (val: any): void =>

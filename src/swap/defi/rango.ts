@@ -38,7 +38,7 @@ import {
 import {
   convertRequest,
   fetchInfo,
-  fetchRatesV3,
+  fetchUsdRate,
   fetchWaterfall,
   findMinimumSwapAmount,
   getAddress,
@@ -46,12 +46,7 @@ import {
   makeQueryParams,
   promiseWithTimeout
 } from '../../util/utils'
-import {
-  asV3RatesParams,
-  EdgeSwapRequestPlugin,
-  MakeTxParams,
-  StringMap
-} from '../types'
+import { EdgeSwapRequestPlugin, MakeTxParams, StringMap } from '../types'
 import {
   bufferSwapGasPrice,
   createEvmApprovalEdgeTransactions,
@@ -695,39 +690,17 @@ export function makeRangoPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
             if (searchCurrencyCode != null) {
               let exchangeRate: string | undefined
               try {
-                const v3Body = {
-                  targetFiat: 'USD',
-                  crypto: [
-                    {
-                      isoDate: new Date().toISOString(),
-                      asset: {
-                        pluginId: searchWallet.currencyInfo.pluginId,
-                        tokenId: searchTokenId
-                      }
-                    }
-                  ],
-                  fiat: []
-                }
-                const v3Response = await fetchRatesV3(
+                const rate = await fetchUsdRate(
                   fetchCors,
                   ratesServersV3,
-                  'v3/rates',
-                  {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(v3Body)
-                  }
+                  searchWallet.currencyInfo.pluginId,
+                  searchTokenId
                 )
-                if (v3Response.ok) {
-                  const v3Json = await v3Response.json()
-                  const v3 = asV3RatesParams(v3Json)
-                  const v3Rate = v3.crypto?.[0]?.rate
-                  if (v3Rate != null) exchangeRate = v3Rate.toString()
-                }
-              } catch (e) {
+                if (rate != null) exchangeRate = rate.toString()
+              } catch (error: unknown) {
                 log.warn(
                   'rango: Error getting exchange rate for minimum lookup: ',
-                  JSON.stringify(e)
+                  String(error)
                 )
               }
 

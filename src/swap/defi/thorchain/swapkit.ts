@@ -43,10 +43,8 @@ import { EdgeSwapRequestPlugin } from '../../types'
 import { createEvmApprovalEdgeTransactions } from '../defiUtils'
 import {
   AFFILIATE_FEE_BASIS_DEFAULT,
-  CHAIN_TYPE_MAP,
   EXCHANGE_INFO_UPDATE_FREQ_MS,
   EXPIRATION_MS,
-  getGasLimit,
   INVALID_TOKEN_IDS
 } from './thorchainCommon'
 
@@ -159,6 +157,7 @@ const THORSWAP_DEFAULT_SERVERS = ['https://api.swapkit.dev']
 type ExchangeInfo = ReturnType<typeof asExchangeInfo>
 
 const exchangeInfoCache = makeInfoCache<ExchangeInfo>()
+let isExchangeInfoFailing = false
 
 export function makeSwapKitPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
   const { io, log } = opts
@@ -218,6 +217,17 @@ export function makeSwapKitPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
 
     const cachedInfo = exchangeInfoCache(infoServers, appId)
 
+    // Every quote retries a failed update, so only the first one warns:
+    const warnExchangeInfo = (reason: string): void => {
+      if (!isExchangeInfoFailing) {
+        log.warn(
+          'Error getting info server exchangeInfo. Using defaults...',
+          reason
+        )
+      }
+      isExchangeInfoFailing = true
+    }
+
     const now = Date.now()
     if (
       now - cachedInfo.lastUpdate > EXCHANGE_INFO_UPDATE_FREQ_MS ||
@@ -231,15 +241,15 @@ export function makeSwapKitPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         if (exchangeInfoResponse.ok === true) {
           cachedInfo.info = asExchangeInfo(await exchangeInfoResponse.json())
           cachedInfo.lastUpdate = now
+          if (isExchangeInfoFailing) log('exchangeInfo updated again')
+          isExchangeInfoFailing = false
         } else {
           // Error is ok. We just use defaults
-          log.warn('Error getting info server exchangeInfo. Using defaults...')
+          warnExchangeInfo(`status ${String(exchangeInfoResponse.status)}`)
         }
-      } catch (e: any) {
-        log.warn(
-          'Error getting info server exchangeInfo. Using defaults...',
-          e.message
-        )
+      } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : String(error)
+        warnExchangeInfo(message)
       }
     }
 
@@ -299,7 +309,7 @@ export function makeSwapKitPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     if (!thorSwapResponse.ok) {
       const responseText = await thorSwapResponse.text()
       if (responseText.includes('No routes found for ')) {
-        log.warn('No routes found')
+        log('No routes found')
         throw new SwapCurrencyError(swapInfo, request)
       }
       throw new Error(
@@ -394,6 +404,7 @@ export function makeSwapKitPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
           publicAddress
         }
       ],
+      // The engine estimates router calls from their data at this option:
       networkFeeOption: 'high',
       assetAction: {
         assetActionType: 'swap'
@@ -419,20 +430,6 @@ export function makeSwapKitPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       },
       otherParams: {
         outputSort: 'targets'
-      }
-    }
-
-    if (CHAIN_TYPE_MAP[fromMainnetCode] === 'evm') {
-      if (fromMainnetCode === fromCurrencyCode) {
-        // For mainnet coins of EVM chains, use gasLimit override since makeSpend doesn't
-        // know how to estimate an ETH spend with extra data
-        const gasLimit = getGasLimit(fromMainnetCode, fromTokenId)
-        if (gasLimit != null) {
-          spendInfo.customNetworkFee = {
-            ...spendInfo.customNetworkFee,
-            gasLimit
-          }
-        }
       }
     }
 
