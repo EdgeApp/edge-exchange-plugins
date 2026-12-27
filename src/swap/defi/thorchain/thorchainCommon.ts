@@ -1,5 +1,5 @@
 import { base64urlnopad, utf8 } from '@scure/base'
-import { add, gt, lt, mul, round, sub } from 'biggystring'
+import { add, gt, lt, max, mul, round, sub } from 'biggystring'
 import {
   asArray,
   asBoolean,
@@ -330,25 +330,19 @@ const asQuoteSwap = asObject({
 const asQuoteErrorBody = asMaybe(asObject({ error: asString }))
 
 /**
- * A too-small amount is retried at 10x to find the provider's minimum. This
- * bounds the retries for a pool that never quotes, and still reaches the
- * minimum from a 1 atomic unit request.
+ * A too-small amount is retried at 10x to see whether a larger one would
+ * quote. This bounds the retries for a pool that never quotes, and still
+ * reaches the minimum from a 1 atomic unit request.
  */
 const MAX_MIN_AMOUNT_PROBES = 15
 
 type QuoteSwap = ReturnType<typeof asQuoteSwap>
-interface QuoteError {
-  error: 'SwapMinError'
-  minThorAmount: string
-}
-
-type QuoteSwapFull = QuoteSwap | QuoteError
 type AssetSpread = ReturnType<typeof asAssetSpread>
 type Pool = ReturnType<typeof asPool>
 export type ExchangeInfo = ReturnType<typeof asExchangeInfo>
 interface CalcSwapParams {
   swapInfo: EdgeSwapInfo
-  log: Function
+  log: EdgeLog
   fetch: EdgeFetchFunction
   thornodes: string[]
   thornodesFetchOptions: Record<string, string>
@@ -1209,8 +1203,8 @@ const calcSwapFrom = async ({
     fetch,
     thornodes,
     thornodesFetchOptions,
-    fromWallet,
-    fromCurrencyCode
+    log,
+    'from'
   )
 
   const {
@@ -1353,8 +1347,8 @@ const calcSwapTo = async ({
     fetch,
     thornodes,
     thornodesFetchOptions,
-    fromWallet,
-    fromCurrencyCode
+    log,
+    'to'
   )
 
   const {
@@ -1438,130 +1432,128 @@ export const getBestQuote = async (
   fetch: EdgeFetchFunction,
   thornodes: string[],
   thornodesFetchOptions: EdgeFetchOptions,
-  fromWallet: EdgeCurrencyWallet,
-  fromCurrencyCode: string
+  log: EdgeLog,
+  direction: 'from' | 'to'
 ): Promise<QuoteSwap> => {
-  const quotes = await Promise.all(
-    params.map(
-      async p => await getQuote(p, fetch, thornodes, thornodesFetchOptions)
-    )
-  )
+  const ask = async (queryParams: QueryParams): Promise<NodeReply> =>
+    await askNode(queryParams, fetch, thornodes, thornodesFetchOptions)
 
   let bestQuote: QuoteSwap | undefined
-  let bestError: QuoteError | undefined
-  for (const quote of quotes) {
-    if (quote == null) continue
-    if ('memo' in quote) {
-      if (bestQuote == null) {
-        bestQuote = quote
-        continue
-      }
-      if (gt(getExpectedAmount(quote), getExpectedAmount(bestQuote))) {
-        bestQuote = quote
-      }
+  const errorTexts: string[] = []
+  let noPayoutParams: QueryParams | undefined
+  const replies = await Promise.all(params.map(ask))
+  for (const [i, reply] of replies.entries()) {
+    if (reply.quote == null) {
+      const { errorText } = reply
+      log(`Quote request ${i + 1} failed: ${errorText}`)
+      if (!errorTexts.includes(errorText)) errorTexts.push(errorText)
+      if (includesAny(errorText, NO_PAYOUT_ERRORS)) noPayoutParams = params[i]
       continue
     }
-
-    if ('error' in quote) {
-      if (bestError == null) {
-        bestError = quote
-        continue
-      }
-      if (quote.error === 'SwapMinError') {
-        if (quote.minThorAmount > bestError.minThorAmount) {
-          bestError = quote
-        }
-      }
+    if (
+      bestQuote == null ||
+      gt(getExpectedAmount(reply.quote), getExpectedAmount(bestQuote))
+    ) {
+      bestQuote = reply.quote
     }
   }
+  if (bestQuote != null) return bestQuote
 
-  if (bestQuote == null) {
-    if (bestError == null) {
-      throw new Error('Could not get quote')
-    } else {
-      // TODO: These amounts given by the API are not correct. The true minimum
-      // tends to be lower than reported.
-      // const minExchangeAmount = div18(bestError.minThorAmount, THOR_LIMIT_UNITS)
-      // const minNativeAmount = await fromWallet.denominationToNative(
-      //   minExchangeAmount,
-      //   fromCurrencyCode
-      // )
-      throw new SwapBelowLimitError(swapInfo, undefined, 'from')
-    }
+  // The minimum the nodes recommend tends to be higher than the true one, so
+  // these errors name no amount:
+  if (errorTexts.some(text => includesAny(text, FIXED_MINIMUM_ERRORS))) {
+    throw new SwapBelowLimitError(swapInfo, undefined, direction)
   }
-  return bestQuote
+  if (noPayoutParams != null) {
+    const probeError = await probeLargerAmounts(noPayoutParams, ask, log)
+    if (probeError == null) {
+      throw new SwapBelowLimitError(swapInfo, undefined, direction)
+    }
+    errorTexts.push(probeError)
+  }
+  throw new Error(`Could not get quote: ${errorTexts.join(', ')}`)
 }
 
 /**
- * getQuote must not throw!
+ * Only a pool that quotes a larger amount has a minimum. Returns undefined if
+ * this one does, or the reason it does not.
  */
-const getQuote = async (
+const probeLargerAmounts = async (
+  params: QueryParams,
+  ask: (params: QueryParams) => Promise<NodeReply>,
+  log: EdgeLog
+): Promise<string | undefined> => {
+  // Growing from 0 would never leave it:
+  let amount = max(String(params.amount), '1')
+  for (let i = 0; i < MAX_MIN_AMOUNT_PROBES; ++i) {
+    amount = mul(amount, '10')
+    const { errorText } = await ask({ ...params, amount })
+    if (errorText == null) return
+    if (isBelowMinimumError(errorText)) continue
+    if (errorText.includes('trading is halted')) return errorText
+
+    // This says nothing about the pool, so the first reply stands:
+    log.warn(`Quote probe ${i + 1} failed: ${errorText}`)
+    return
+  }
+  return `no quote after ${MAX_MIN_AMOUNT_PROBES} larger amounts`
+}
+
+/**
+ * The nodes' replies to an amount under a fixed minimum. Every THORNode quote
+ * error has the same code, so only the text tells them apart.
+ */
+const FIXED_MINIMUM_ERRORS = [
+  'amount less than dust threshold',
+  'amount less than min swap amount'
+]
+
+/**
+ * The nodes' replies to an amount that is too small to pay out. A pool that
+ * cannot swap any amount gives these too.
+ */
+const NO_PAYOUT_ERRORS = [
+  'not enough asset to pay for fees',
+  'swap too small',
+  'zero emit asset'
+]
+
+const includesAny = (errorText: string, texts: string[]): boolean =>
+  texts.some(text => errorText.includes(text))
+
+export const isBelowMinimumError = (errorText: string): boolean =>
+  includesAny(errorText, [...FIXED_MINIMUM_ERRORS, ...NO_PAYOUT_ERRORS])
+
+type NodeReply =
+  | { quote: QuoteSwap; errorText?: undefined }
+  | { quote?: undefined; errorText: string }
+
+/** Sends one quote request. A failure of any kind returns as `errorText`. */
+const askNode = async (
   queryParams: QueryParams,
   fetch: EdgeFetchFunction,
   thornodes: string[],
-  thornodesFetchOptions: EdgeFetchOptions,
-  minProbesLeft: number = MAX_MIN_AMOUNT_PROBES
-): Promise<QuoteSwapFull | undefined> => {
-  const params = makeQueryParams(queryParams)
-
+  thornodesFetchOptions: EdgeFetchOptions
+): Promise<NodeReply> => {
   try {
     const response = await fetchWaterfall(
       fetch,
       thornodes,
-      `quote/swap?${params}`,
+      `quote/swap?${makeQueryParams({ ...queryParams })}`,
       thornodesFetchOptions
     )
-    let json: unknown
-    let errorText: string | undefined
-    try {
-      if (response.ok) {
-        json = await response.json()
-        // Mayanode reports a failed quote as HTTP 200 with an `error` field,
-        // while Thornode uses an HTTP error status:
-        errorText = asQuoteErrorBody(json)?.error
-      } else {
-        errorText = await response.text()
-      }
-      if (errorText != null) {
-        if (
-          errorText.includes('swap too small') ||
-          errorText.includes('not enough asset to pay for fees') ||
-          errorText.includes('zero emit asset')
-        ) {
-          if (minProbesLeft <= 0) return
-          // Get another quote just to retrieve the min amount.
-          const amount: string = mul(String(queryParams.amount), '10')
-          const newQueryParams = {
-            ...queryParams,
-            amount
-          }
-          const quoteSwap = await getQuote(
-            newQueryParams,
-            fetch,
-            thornodes,
-            thornodesFetchOptions,
-            minProbesLeft - 1
-          )
-          if (quoteSwap == null || 'error' in quoteSwap) return quoteSwap
-
-          const { recommended_min_amount_in: minThorAmount } = quoteSwap
-          return {
-            error: 'SwapMinError',
-            minThorAmount
-          }
-        }
-        console.error(errorText)
-        return
-      }
-    } catch (e) {
-      console.error(String(e))
-      return
+    if (!response.ok) {
+      const responseText = await response.text()
+      return { errorText: `HTTP ${response.status}: ${responseText}` }
     }
-    console.log('cleaning')
-    const quote = asQuoteSwap(json)
-    return quote
-  } catch (e) {
-    console.error(`getQuote throw ${String(e)}`)
+    const json: unknown = await response.json()
+    // Mayanode reports a failed quote as HTTP 200 with an `error` field,
+    // while Thornode uses an HTTP error status:
+    const errorText = asQuoteErrorBody(json)?.error
+    if (errorText != null) return { errorText }
+    return { quote: asQuoteSwap(json) }
+  } catch (error: unknown) {
+    return { errorText: String(error) }
   }
 }
 

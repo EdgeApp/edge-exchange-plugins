@@ -2,6 +2,7 @@ import { assert } from 'chai'
 import {
   EdgeCurrencyWallet,
   EdgeFetchResponse,
+  EdgeLog,
   EdgeSpendInfo,
   EdgeSwapQuote,
   EdgeSwapRequest
@@ -445,7 +446,7 @@ describe('thorchain ATOM swaps', function () {
       () => HALTED_REPLY
     )
 
-    assert.equal(error?.message, 'Could not get quote')
+    assert.match(String(error), /Could not get quote: .*trading is halted/)
     assert.lengthOf(spends, 0)
   })
 })
@@ -629,5 +630,105 @@ describe('thorchain dust thresholds', function () {
     const atDust = await quoteFromAtom('1600000')
     assert.isUndefined(atDust.error)
     assert.equal(atDust.quote?.fromNativeAmount, '10000')
+  })
+})
+
+describe('thorchain below-minimum errors', function () {
+  const makeNodeError = (message: string): EdgeFetchResponse =>
+    makeFakeResponse(400, { code: 3, message, details: [] })
+
+  /** Quotes ATOM to RUNE, with a node reply for each 1e8 amount asked. */
+  const quoteAtom = async (
+    reply: (amount: number) => EdgeFetchResponse,
+    quoteFor: 'from' | 'to' = 'from'
+  ): Promise<NodeQuoteResult> =>
+    await quoteWithNode(
+      {
+        fromWallet: makeAtomWallet(),
+        fromTokenId: null,
+        toWallet: makeRuneWallet(),
+        toTokenId: null,
+        nativeAmount: '20000',
+        quoteFor
+      },
+      params => reply(Number(params.get('amount')))
+    )
+
+  // THORNode's replies, captured 2026-12-27:
+  const DUST = 'amount less than dust threshold: invalid request'
+  const MIN_SWAP =
+    'amount less than min swap amount (recommended_min_amount_in: 159681582): invalid request'
+  const ZERO_EMIT =
+    'failed to simulate swap: failed to simulate handler: zero emit asset: invalid request'
+
+  for (const message of [DUST, MIN_SWAP, ZERO_EMIT]) {
+    it(`"${message}" is below the limit`, async function () {
+      const { error } = await quoteAtom(amount =>
+        amount < 1e8 ? makeNodeError(message) : makeNodeQuote('100000000')
+      )
+      assert.equal(error?.name, 'SwapBelowLimitError')
+      assert.equal(error?.direction, 'from')
+    })
+  }
+
+  it('a fixed minimum needs no larger quote', async function () {
+    for (const message of [DUST, MIN_SWAP]) {
+      const { error, asked } = await quoteAtom(() => makeNodeError(message))
+      assert.equal(error?.name, 'SwapBelowLimitError')
+      // The two quotes are with and without streaming:
+      assert.lengthOf(asked, 2)
+    }
+  })
+
+  it('asks no larger amounts when either quote succeeds', async function () {
+    const lines: string[] = []
+    const log: EdgeLog = Object.assign(
+      (...args: unknown[]) => {
+        lines.push(args.join(' '))
+      },
+      {
+        breadcrumb: () => undefined,
+        crash: () => undefined,
+        warn: () => undefined,
+        error: () => undefined
+      }
+    )
+    const { quote, asked } = await quoteWithNode(
+      {
+        fromWallet: makeAtomWallet(),
+        fromTokenId: null,
+        toWallet: makeRuneWallet(),
+        toTokenId: null,
+        nativeAmount: '20000',
+        quoteFor: 'from'
+      },
+      params =>
+        params.get('streaming_quantity') === '1'
+          ? makeNodeQuote('100000000')
+          : makeNodeError(ZERO_EMIT),
+      [],
+      opts => makeThorchainPlugin({ ...opts, log })
+    )
+    assert.exists(quote)
+    assert.lengthOf(asked, 2)
+    // The log still says why the other quote is missing:
+    assert.isTrue(
+      lines.some(
+        line => line.startsWith('Quote request') && line.includes(ZERO_EMIT)
+      )
+    )
+  })
+
+  it('names the receive side for a receive amount', async function () {
+    const { error } = await quoteAtom(() => makeNodeError(MIN_SWAP), 'to')
+    assert.equal(error?.name, 'SwapBelowLimitError')
+    assert.equal(error?.direction, 'to')
+  })
+
+  it('a halt found while probing is not a limit error', async function () {
+    const { error } = await quoteAtom(amount =>
+      amount < 1e8 ? makeNodeError(ZERO_EMIT) : HALTED_REPLY
+    )
+    assert.match(String(error), /Could not get quote: .*trading is halted/)
   })
 })

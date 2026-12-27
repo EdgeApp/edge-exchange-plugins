@@ -25,6 +25,7 @@ import {
   makeFakeResponse as makeJsonResponse,
   makePluginOptions,
   makeRecordingFetch,
+  makeWarningLog,
   quoteOriginOf,
   runQuote,
   THORCHAIN_INFO
@@ -294,8 +295,10 @@ describe(`getBestQuote`, function () {
 
   /** Replies per amount, and records the amounts the plugin asked about. */
   const quote = async (
-    reply: (amount: number) => FakeNodeReply
+    reply: (amount: number) => FakeNodeReply,
+    amount = '100000000'
   ): Promise<{ result: unknown; amounts: number[] }> => {
+    const { log } = makeWarningLog()
     const amounts: number[] = []
     const fetch: EdgeFetchFunction = async uri => {
       const amount = Number(new URL(uri).searchParams.get('amount'))
@@ -304,12 +307,12 @@ describe(`getBestQuote`, function () {
     }
     const result = await getBestQuote(
       mayaSwapInfo,
-      [{ amount: '100000000', from_asset: 'MAYA.CACAO' }],
+      [{ amount, from_asset: 'MAYA.CACAO' }],
       fetch,
       ['https://node.example'],
       {},
-      mayachainWallet,
-      'CACAO'
+      log,
+      'from'
     ).catch((error: unknown) => error)
     return { result, amounts }
   }
@@ -339,7 +342,7 @@ describe(`getBestQuote`, function () {
         "failed to simulate swap: trading is halted, can't process swap"
       )
     )
-    assert.equal((result as Error).message, 'Could not get quote')
+    assert.match((result as Error).message, /^Could not get quote: .*halted/)
   })
 
   it('thornode HTTP 400 too-small is below the limit', async function () {
@@ -362,15 +365,36 @@ describe(`getBestQuote`, function () {
       status: 400,
       body: JSON.stringify({ code: 3, message: 'trading is halted' })
     }))
-    assert.equal((result as Error).message, 'Could not get quote')
+    assert.match((result as Error).message, /^Could not get quote: .*halted/)
   })
 
   it('stops probing a pool that is too small at any amount', async function () {
     const { result, amounts } = await quote(() =>
       mayaError('not enough asset to pay for fees')
     )
-    assert.equal((result as Error).message, 'Could not get quote')
+    assert.match((result as Error).message, /no quote after 15 larger amounts$/)
     assert.lengthOf(amounts, 16)
+  })
+
+  for (const status of [429, 503]) {
+    it(`keeps the limit error when a probe gets HTTP ${status}`, async function () {
+      const { result, amounts } = await quote(amount =>
+        amount === 1e8
+          ? mayaError('not enough asset to pay for fees')
+          : { status, body: 'try again later' }
+      )
+      assert.equal((result as Error).name, 'SwapBelowLimitError')
+      assert.lengthOf(amounts, 2)
+    })
+  }
+
+  it('probes upward from an amount that rounds to zero', async function () {
+    const { result, amounts } = await quote(
+      amount => (amount < 100 ? mayaError('zero emit asset') : validReply),
+      '0'
+    )
+    assert.equal((result as Error).name, 'SwapBelowLimitError')
+    assert.deepEqual(amounts, [1, 10, 100])
   })
 
   it('returns a valid quote', async function () {
