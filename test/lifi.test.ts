@@ -9,7 +9,9 @@ import {
   EdgeTokenMap,
   EdgeTransaction,
   EdgeTxAction,
-  InsufficientFundsError
+  InsufficientFundsError,
+  SwapAboveLimitError,
+  SwapBelowLimitError
 } from 'edge-core-js/types'
 import { describe, it } from 'mocha'
 
@@ -202,6 +204,8 @@ const quoteMessageRoute = async (
     relay?: () => Promise<unknown>
     /** Fails the wallet's `saveTxAction`. */
     saveActionError?: Error
+    /** Answers the quote request. */
+    quoteReply?: unknown
     /** The LI.FI servers the info server names. */
     servers?: string[]
     /** Fails the first save of the transfer. */
@@ -295,7 +299,7 @@ const quoteMessageRoute = async (
           const lifi = { lifiServers: opts.servers }
           return json({ swap: { plugins: { lifi } } })
         }
-        if (uri.includes('v1/quote?')) return json(step)
+        if (uri.includes('v1/quote?')) return opts.quoteReply ?? json(step)
         if (uri.includes('v1/advanced/relay')) {
           relayBodies.push(JSON.parse(fetchOpts.body ?? ''))
           if (opts.relay != null) return await opts.relay()
@@ -1288,5 +1292,101 @@ describe('LI.FI transaction routes', function () {
       quoteFor: 'from'
     })
     assert.equal(into.get('toToken'), ARBITRUM_USDC)
+  })
+})
+
+describe('LI.FI amount limits', function () {
+  /** Requests 1500000000 units, and returns the error a reply leads to. */
+  const requestQuote = async (
+    reply: unknown
+  ): Promise<Error & Partial<SwapAboveLimitError & SwapBelowLimitError>> =>
+    await quoteMessageRoute([], undefined, {
+      quoteReply: makeReply(404, JSON.stringify(reply))
+    }).then(
+      () => assert.fail('expected an error'),
+      (error: Error) => error
+    )
+
+  /** The reply LI.FI gives when limits filter out every route. */
+  const filteredOut = (...ranges: string[]): unknown => ({
+    message: 'No available quotes for the requested transfer',
+    code: 1002,
+    errors: {
+      filteredOut: ranges.map(range => ({
+        overallPath: '1337:USDC-relaydepository-42161:USDC',
+        reason: `Transferred amount ${range}`
+      }))
+    }
+  })
+
+  it('reports the lowest minimum in the source units', async function () {
+    // The first route counts in 6 decimals, where the source has 8:
+    const error = await requestQuote(
+      filteredOut(
+        '(15000000) out of acceptable range (min: 20000001, max: Infinity)',
+        '(1500000000) out of acceptable range (min: 5000000000, max: 9000000000)'
+      )
+    )
+    assert.equal(error.name, 'SwapBelowLimitError')
+    assert.equal(error.nativeMin, '2000000100')
+    assert.equal(error.direction, 'from')
+  })
+
+  it('reports the highest maximum in the source units', async function () {
+    const error = await requestQuote(
+      filteredOut(
+        '(15000000) out of acceptable range (min: 1, max: 10000000)',
+        '(1500000000) out of acceptable range (min: 1, max: 900000000)'
+      )
+    )
+    assert.equal(error.name, 'SwapAboveLimitError')
+    assert.equal(error.nativeMax, '1000000000')
+    assert.equal(error.direction, 'from')
+  })
+
+  it('leaves out a maximum it cannot scale precisely', async function () {
+    const error = await requestQuote(
+      filteredOut('(10) out of acceptable range (min: 1, max: 5)')
+    )
+    assert.equal(error.name, 'SwapAboveLimitError')
+    assert.equal(error.nativeMax, '')
+  })
+
+  it('leaves out a minimum it cannot scale precisely', async function () {
+    const error = await requestQuote(
+      filteredOut('(10) out of acceptable range (min: 2000000, max: Infinity)')
+    )
+    assert.equal(error.name, 'SwapBelowLimitError')
+    assert.equal(error.nativeMin, '')
+  })
+
+  it('maps the tool error codes', async function () {
+    const toolError = (code: string): unknown => ({
+      message: 'No available quotes for the requested transfer',
+      code: 1002,
+      errors: { failed: [{ subpaths: { path: [{ code }] } }] }
+    })
+    const low = await requestQuote(toolError('AMOUNT_TOO_LOW'))
+    assert.equal(low.name, 'SwapBelowLimitError')
+    const high = await requestQuote(toolError('AMOUNT_TOO_HIGH'))
+    assert.equal(high.name, 'SwapAboveLimitError')
+  })
+
+  it('reports a pair without a route as unsupported', async function () {
+    const error = await requestQuote({
+      message: 'No available quotes for the requested transfer',
+      code: 1002
+    })
+    assert.equal(error.name, 'SwapCurrencyError')
+  })
+
+  it('keeps any other failure as a plain error', async function () {
+    const error = await requestQuote({
+      message: `Rate limit exceeded${'.'.repeat(300)}end`,
+      code: 1005
+    })
+    assert.equal(error.name, 'Error')
+    assert.include(error.message, '404: {"message":"Rate limit exceeded')
+    assert.notInclude(error.message, 'end')
   })
 })

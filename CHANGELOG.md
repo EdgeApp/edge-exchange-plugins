@@ -7,6 +7,7 @@
 - added: (ChangeNOW, SideShift) HyperEVM swaps
 - fixed: Swap quotes label token-denominated fees with their token
 - fixed: (LI.FI) Quotes from Solana
+- fixed: (LI.FI) Report minimum and maximum swap amounts
 
 ## 2.57.1 (2026-09-29)
 

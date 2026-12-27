@@ -1,4 +1,4 @@
-import { eq, gt, gte, mul, round, sub } from 'biggystring'
+import { ceil, div, eq, floor, gt, gte, lt, mul, round, sub } from 'biggystring'
 import {
   asArray,
   asJSON,
@@ -23,6 +23,7 @@ import {
   EdgeTokenId,
   EdgeTransaction,
   EdgeTxActionSwap,
+  SwapAboveLimitError,
   SwapBelowLimitError,
   SwapCurrencyError
 } from 'edge-core-js/types'
@@ -270,6 +271,8 @@ const asMaybeSendAsset = asMaybe(asSendAsset)
 
 /** LI.FI truncates transfers to six decimals, so less than this may go missing. */
 const SEND_PRECISION = '0.000001'
+const MIN_LIMIT_DIGITS = 3
+const SCALE_DIGITS = 18
 
 interface CheckedSend {
   send: ReturnType<typeof asSendAsset>
@@ -385,6 +388,49 @@ type ExchangeInfo = ReturnType<typeof asExchangeInfo>
 
 let exchangeInfo: ExchangeInfo | undefined
 let exchangeInfoLastUpdate: number = 0
+
+/** LI.FI's code for a pair or an amount that no route serves. */
+const NO_QUOTE_CODE = 1002
+const asMaybeQuoteError = asMaybe(asJSON(asObject({ code: asNumber })))
+
+/**
+ * Throws the limit error behind a failed quote, if an amount limit caused it.
+ *
+ * LI.FI names the limits of each route it filtered out in the units of the
+ * token that route moves at that point, which may not be the source token. The
+ * amount it transferred is in the same units, so the two scale a limit back.
+ */
+const throwLimitError = (responseText: string, nativeAmount: string): void => {
+  let below = responseText.includes('AMOUNT_TOO_LOW')
+  let above = responseText.includes('AMOUNT_TOO_HIGH')
+  let nativeMin: string | undefined
+  let nativeMax: string | undefined
+
+  for (const match of responseText.matchAll(
+    /amount \((\d+)\) out of acceptable range \(min: (\d+), max: (\d+|Infinity)\)/g
+  )) {
+    const [, amount, min, max] = match
+    // Too few digits would make the scaled limit wrong:
+    const canScale = amount.length >= MIN_LIMIT_DIGITS
+    const scale = (limit: string): string =>
+      div(mul(limit, nativeAmount), amount, SCALE_DIGITS)
+
+    if (lt(amount, min)) {
+      below = true
+      if (!canScale) continue
+      const limit = ceil(scale(min), 0)
+      if (nativeMin == null || lt(limit, nativeMin)) nativeMin = limit
+    } else if (max !== 'Infinity' && gt(amount, max)) {
+      above = true
+      if (!canScale) continue
+      const limit = floor(scale(max), 0)
+      if (nativeMax == null || gt(limit, nativeMax)) nativeMax = limit
+    }
+  }
+
+  if (below) throw new SwapBelowLimitError(swapInfo, nativeMin, 'from')
+  if (above) throw new SwapAboveLimitError(swapInfo, nativeMax, 'from')
+}
 
 export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
   const { io, log } = opts
@@ -676,10 +722,15 @@ export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     if (!quoteResponse.ok) {
       const responseText = await quoteResponse.text()
 
-      if (responseText.includes('AMOUNT_TOO_LOW'))
-        throw new SwapBelowLimitError(swapInfo, undefined, 'from')
-
-      throw new Error(`Lifi could not fetch v1/quote: ${responseText}`)
+      throwLimitError(responseText, nativeAmount)
+      if (asMaybeQuoteError(responseText)?.code === NO_QUOTE_CODE) {
+        throw new SwapCurrencyError(swapInfo, request)
+      }
+      throw new Error(
+        `Lifi could not fetch v1/quote: ${
+          quoteResponse.status
+        }: ${responseText.slice(0, 200)}`
+      )
     }
 
     const quoteJson = await quoteResponse.json()
