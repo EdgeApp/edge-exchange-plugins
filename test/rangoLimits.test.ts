@@ -92,6 +92,8 @@ const NO_ROUTE = {
   tx: null
 }
 
+const REP_TOKEN_ID = '1985365e9f78359a9b6ad760e32412f4a445e862'
+
 /** One coin costs $1, so the $300 seed is 300 coins, or 300000000 units */
 const RATE_USD = 1
 const SEED_AMOUNT = 300000000
@@ -499,5 +501,22 @@ describe('rango limits', function () {
       })
     )
     assert.equal(String(error), 'Error: node is down')
+  })
+
+  it('refuses a swap into the same asset', async function () {
+    const quoted: number[] = []
+    const error = await catchError(quoteRango('1000', { quoted }, 'ethereum'))
+    assert.exists(asMaybeSwapCurrencyError(error))
+    assert.deepEqual(quoted, [])
+  })
+
+  it('refuses a token that no provider may swap', async function () {
+    const error = await catchError(
+      quoteRango('1000', {
+        fromToken: { tokenId: REP_TOKEN_ID, multiplier: '100' },
+        swapReply: { ...NO_ROUTE, resultType: 'HIGH_IMPACT' }
+      })
+    )
+    assert.exists(asMaybeSwapCurrencyError(error))
   })
 })

@@ -31,10 +31,15 @@ import {
 } from 'edge-core-js/types'
 import { ethers } from 'ethers'
 
+import { bridgeless as bridgelessMapping } from '../../mappings/bridgeless'
 import { borshString, borshU64 } from '../../util/borsh'
+import { EdgeCurrencyPluginId } from '../../util/edgeCurrencyPluginIds'
 import {
+  checkInvalidTokenIds,
+  checkWhitelistedMainnetCodes,
   getMaxSwappable,
   makeSwapPluginQuote,
+  mapToRecord,
   SwapOrder
 } from '../../util/swapHelpers'
 import { convertRequest, getAddress } from '../../util/utils'
@@ -55,16 +60,7 @@ const ORDER_URL = 'https://tss1.mainnet.bridgeless.com'
 const AUTO_BOT_URL = 'https://autobot-wusa1.edge.app'
 const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000'
 
-const EDGE_PLUGINID_CHAINID_MAP: Record<string, string> = {
-  // base: '8453', // disabled: its only bridgeable asset (wrapped BTC) has no activity on Base yet
-  binancesmartchain: '56',
-  bitcoin: '0',
-  bitcoincash: '5',
-  ethereum: '1',
-  solana: '4',
-  ton: '3',
-  zano: '2'
-}
+const MAINNET_CODE_TRANSCRIPTION = mapToRecord(bridgelessMapping)
 
 const asTokenInfo = asObject({
   address: asString,
@@ -224,9 +220,13 @@ export function makeBridgelessPlugin(
     const toAddress = await getAddress(request.toWallet)
 
     const fromChainId =
-      EDGE_PLUGINID_CHAINID_MAP[request.fromWallet.currencyInfo.pluginId]
+      MAINNET_CODE_TRANSCRIPTION[
+        request.fromWallet.currencyInfo.pluginId as EdgeCurrencyPluginId
+      ]
     const toChainId =
-      EDGE_PLUGINID_CHAINID_MAP[request.toWallet.currencyInfo.pluginId]
+      MAINNET_CODE_TRANSCRIPTION[
+        request.toWallet.currencyInfo.pluginId as EdgeCurrencyPluginId
+      ]
     if (
       fromChainId == null ||
       toChainId == null ||
@@ -279,10 +279,7 @@ export function makeBridgelessPlugin(
             if (fromTokenInfoForToken == null) {
               const tokenId = await getTokenId(request.fromWallet, info.address)
               if (
-                info.chain_id ===
-                  EDGE_PLUGINID_CHAINID_MAP[
-                    request.fromWallet.currencyInfo.pluginId
-                  ] &&
+                info.chain_id === fromChainId &&
                 tokenId === request.fromTokenId
               ) {
                 fromTokenInfoForToken = info
@@ -295,10 +292,7 @@ export function makeBridgelessPlugin(
             if (toTokenInfoForToken == null) {
               const tokenId = await getTokenId(request.toWallet, info.address)
               if (
-                info.chain_id ===
-                  EDGE_PLUGINID_CHAINID_MAP[
-                    request.toWallet.currencyInfo.pluginId
-                  ] &&
+                info.chain_id === toChainId &&
                 tokenId === request.toTokenId
               ) {
                 toTokenInfoForToken = info
@@ -660,6 +654,12 @@ export function makeBridgelessPlugin(
 
     async fetchSwapQuote(req: EdgeSwapRequest): Promise<EdgeSwapQuote> {
       const request = convertRequest(req)
+      checkWhitelistedMainnetCodes(
+        MAINNET_CODE_TRANSCRIPTION,
+        request,
+        swapInfo
+      )
+      checkInvalidTokenIds({ from: {}, to: {} }, request, swapInfo)
 
       const newRequest = await getMaxSwappable(fetchSwapQuoteInner, request)
       const swapOrder = await fetchSwapQuoteInner(newRequest)

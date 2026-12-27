@@ -32,11 +32,14 @@ import { ethers } from 'ethers'
 import { base64 } from 'rfc4648'
 
 import { rango as rangoMapping } from '../../mappings/rango'
+import { EdgeCurrencyPluginId } from '../../util/edgeCurrencyPluginIds'
 import {
+  checkInvalidTokenIds,
+  checkWhitelistedMainnetCodes,
   denominationToNative,
   getMaxSwappable,
   makeSwapPluginQuote,
-  mapToStringMap,
+  mapToRecord,
   SwapOrder
 } from '../../util/swapHelpers'
 import {
@@ -51,12 +54,7 @@ import {
   promiseWithTimeout,
   QueryParams
 } from '../../util/utils'
-import {
-  asV3RatesParams,
-  EdgeSwapRequestPlugin,
-  MakeTxParams,
-  StringMap
-} from '../types'
+import { asV3RatesParams, EdgeSwapRequestPlugin, MakeTxParams } from '../types'
 import {
   bufferSwapGasPrice,
   createEvmApprovalEdgeTransactions,
@@ -74,7 +72,7 @@ const orderUri = 'https://explorer.rango.exchange/search?query='
 const EXPIRATION_MS = 1000 * 60
 const EXCHANGE_INFO_UPDATE_FREQ_MS = 60000
 
-const MAINNET_CODE_TRANSCRIPTION: StringMap = mapToStringMap(rangoMapping)
+const MAINNET_CODE_TRANSCRIPTION = mapToRecord(rangoMapping)
 
 const RANGO_SERVERS_DEFAULT = ['https://api.rango.exchange']
 
@@ -637,9 +635,13 @@ export function makeRangoPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     const toAddress = await getAddress(toWallet)
 
     const fromMainnetCode =
-      MAINNET_CODE_TRANSCRIPTION[fromWallet.currencyInfo.pluginId]
+      MAINNET_CODE_TRANSCRIPTION[
+        fromWallet.currencyInfo.pluginId as EdgeCurrencyPluginId
+      ]
     const toMainnetCode =
-      MAINNET_CODE_TRANSCRIPTION[toWallet.currencyInfo.pluginId]
+      MAINNET_CODE_TRANSCRIPTION[
+        toWallet.currencyInfo.pluginId as EdgeCurrencyPluginId
+      ]
 
     if (fromMainnetCode == null || toMainnetCode == null) {
       throw new SwapCurrencyError(swapInfo, request)
@@ -1016,6 +1018,12 @@ export function makeRangoPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
 
     async fetchSwapQuote(req: EdgeSwapRequest): Promise<EdgeSwapQuote> {
       const request = convertRequest(req)
+      checkWhitelistedMainnetCodes(
+        MAINNET_CODE_TRANSCRIPTION,
+        request,
+        swapInfo
+      )
+      checkInvalidTokenIds({ from: {}, to: {} }, request, swapInfo)
 
       let newRequest = request
       if (request.quoteFor === 'max') {

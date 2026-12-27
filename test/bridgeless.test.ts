@@ -1,5 +1,6 @@
 import { assert } from 'chai'
 import {
+  asMaybeSwapCurrencyError,
   EdgeCorePluginOptions,
   EdgeCurrencyWallet,
   EdgeSpendInfo,
@@ -136,30 +137,32 @@ const makePluginOpts = (submitterLog: unknown[]): EdgeCorePluginOptions =>
     }
   } as unknown) as EdgeCorePluginOptions)
 
+const makeRequest = (): EdgeSwapRequest => {
+  return {
+    fromWallet: makeFakeWallet({
+      pluginId: 'bitcoin',
+      currencyCode: 'BTC',
+      address: 'bc1qexample'
+    }),
+    toWallet: makeFakeWallet({
+      pluginId: 'zano',
+      currencyCode: 'ZANO',
+      address: ZANO_ADDRESS,
+      tokens: { [ZANO_BTC]: 'BTCx' }
+    }),
+    fromTokenId: null,
+    toTokenId: ZANO_BTC,
+    nativeAmount: '7000000',
+    quoteFor: 'from'
+  }
+}
+
 describe('bridgeless approve', function () {
   it('returns the resolved order id instead of the quote placeholder', async function () {
     const submitterLog: unknown[] = []
-    const request: EdgeSwapRequest = {
-      fromWallet: makeFakeWallet({
-        pluginId: 'bitcoin',
-        currencyCode: 'BTC',
-        address: 'bc1qexample'
-      }),
-      toWallet: makeFakeWallet({
-        pluginId: 'zano',
-        currencyCode: 'ZANO',
-        address: ZANO_ADDRESS,
-        tokens: { [ZANO_BTC]: 'BTCx' }
-      }),
-      fromTokenId: null,
-      toTokenId: ZANO_BTC,
-      nativeAmount: '7000000',
-      quoteFor: 'from'
-    }
-
     const quote = await makeBridgelessPlugin(
       makePluginOpts(submitterLog)
-    ).fetchSwapQuote(request, undefined, { infoPayload: {} })
+    ).fetchSwapQuote(makeRequest(), undefined, { infoPayload: {} })
     const result = await quote.approve()
 
     const orderId = `0/0x${BROADCAST_TXID}/0`
@@ -169,5 +172,38 @@ describe('bridgeless approve', function () {
     assert.deepEqual(submitterLog, [
       { chainId: '0', txHash: BROADCAST_TXID, txNonce: '0' }
     ])
+  })
+})
+
+describe('bridgeless quote', function () {
+  it('rejects a chain the bridge does not offer', async function () {
+    const request = {
+      ...makeRequest(),
+      fromWallet: makeFakeWallet({
+        pluginId: 'base',
+        currencyCode: 'ETH',
+        address: '0x1111111111111111111111111111111111111111'
+      })
+    }
+    const error = await makeBridgelessPlugin(makePluginOpts([]))
+      .fetchSwapQuote(request, undefined, { infoPayload: {} })
+      .then(
+        () => undefined,
+        (error: unknown) => error
+      )
+    assert.exists(asMaybeSwapCurrencyError(error))
+  })
+
+  it('refuses a swap into the same asset', async function () {
+    const request = { ...makeRequest(), toWallet: makeRequest().fromWallet }
+    const error = await makeBridgelessPlugin(makePluginOpts([]))
+      .fetchSwapQuote({ ...request, toTokenId: null }, undefined, {
+        infoPayload: {}
+      })
+      .then(
+        () => undefined,
+        (error: unknown) => error
+      )
+    assert.exists(asMaybeSwapCurrencyError(error))
   })
 })
