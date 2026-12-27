@@ -1013,7 +1013,11 @@ describe('houdini offline behaviors', function () {
     // The table is keyed by tokenId, so a token needs no contract-address
     // lookup against the provider: the id comes straight off the table.
     const run = makeScriptedPlugin({ quotes: [privateQuote] })
-    await quoteSonicToStellar(run, { fromTokenId: SONIC_TOKEN_ID })
+    await quoteSonicToStellar(run, {
+      fromTokenId: SONIC_TOKEN_ID,
+      // 1300 USDC, at the token's 6 decimals:
+      nativeAmount: '1300000000'
+    })
     expect(run.quoteUrls[0]).contains('from=sonic-usdc')
     expect(run.quoteUrls[0]).contains('to=xlm-native')
   })
@@ -1980,6 +1984,34 @@ describe('houdini offline behaviors', function () {
       error = caught
     }
     expect(String(error)).contains('above the requested amount')
+  })
+
+  it('refuses an order for less than the request, past rounding', async function () {
+    const outcome = async (script: Script): Promise<string> =>
+      await quoteSonicToStellar(makeScriptedPlugin(script)).then(
+        quote => quote.fromNativeAmount,
+        (error: unknown) => String(error)
+      )
+
+    // The request is for 1300 S:
+    expect(
+      await outcome({
+        quotes: [privateQuote],
+        orderOverrides: { inAmount: 650 }
+      })
+    ).contains('deposit amount below the requested amount')
+    expect(
+      await outcome({
+        quotes: [privateQuote],
+        orderOverrides: { inAmount: 1299.99 }
+      })
+    ).equals('1299990000000000000000')
+    expect(
+      await outcome({
+        quotes: [dexQuote],
+        dexMetadata: { value: '650000000000000000000' }
+      })
+    ).contains('transaction value below the requested amount')
   })
 
   it('accepts a numeric deposit tag and ignores a blank one', async function () {

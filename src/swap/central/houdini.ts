@@ -403,6 +403,13 @@ export function rateLimitDelayMs(
 const REVERSE_DEPOSIT_ALLOWANCE = '1.01'
 
 /**
+ * The least a send-priced order may ask the user to send, as a multiplier on
+ * the requested amount. It leaves room for the provider's own rounding only:
+ * an order for less than this is a different swap than the one requested.
+ */
+const FORWARD_DEPOSIT_ALLOWANCE = '0.99'
+
+/**
  * Houdini quotes live about a minute. `validUntil` is the API's own word on it
  * when present; the constant is the documented default for when it is not.
  */
@@ -1211,6 +1218,16 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
           'HoudiniSwap returned a deposit amount above the requested amount'
         )
       }
+      // A probe carries the quoted amount, which `getMaxSwappable` discards:
+      if (
+        !isProbe &&
+        request.quoteFor === 'from' &&
+        isShortDeposit(fromNativeAmount)
+      ) {
+        throw new Error(
+          'HoudiniSwap returned a deposit amount below the requested amount'
+        )
+      }
 
       const memos: EdgeMemo[] =
         order.depositTag == null
@@ -1258,6 +1275,14 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         fromNativeAmount,
         expirationDate: ensureInFuture(order.expires)
       }
+    }
+
+    /** Whether a send-priced order asks for less than the user entered. */
+    function isShortDeposit(depositNativeAmount: string): boolean {
+      return lt(
+        depositNativeAmount,
+        mul(request.nativeAmount, FORWARD_DEPOSIT_ALLOWANCE)
+      )
     }
 
     /**
@@ -1355,6 +1380,11 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       if (gt(fromNativeAmount, request.nativeAmount)) {
         throw new Error(
           'HoudiniSwap returned a transaction value above the requested amount'
+        )
+      }
+      if (isShortDeposit(fromNativeAmount)) {
+        throw new Error(
+          'HoudiniSwap returned a transaction value below the requested amount'
         )
       }
       const toNativeAmount = floatToNativeAmount(
