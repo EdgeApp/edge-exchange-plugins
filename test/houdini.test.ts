@@ -2013,6 +2013,33 @@ describe('houdini offline behaviors', function () {
     expect(String(error)).contains('above the requested amount')
   })
 
+  it('accepts an order that repeats the amount with float rounding', async function () {
+    // The nearest JSON number is above the request:
+    const nativeAmount = '1300123456789012345678'
+    const inAmount = 1300.1234567890124
+    for (const quoteFor of ['from', 'max'] as const) {
+      const wallet = makeFakeWallet(
+        {
+          pluginId: 'sonic',
+          currencyCode: 'S',
+          decimals: 18,
+          address: '0x1111111111111111111111111111111111111111',
+          balance: nativeAmount
+        },
+        capture
+      )
+      const run = makeScriptedPlugin({
+        quotes: [{ ...privateQuote, amountIn: inAmount }]
+      })
+      const quote = await quoteSonicToStellar(run, {
+        fromWallet: wallet,
+        nativeAmount,
+        quoteFor
+      })
+      expect(quote.fromNativeAmount).equals(nativeAmount)
+    }
+  })
+
   it('refuses an order for less than the request, past rounding', async function () {
     const outcome = async (script: Script): Promise<string> =>
       await quoteSonicToStellar(makeScriptedPlugin(script)).then(

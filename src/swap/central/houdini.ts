@@ -1192,12 +1192,19 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       // Both amounts round DOWN: the deposit so it never exceeds what the user
       // asked to send, and the receive amount so the figure shown is never
       // larger than what actually arrives.
-      const fromNativeAmount = floatToNativeAmount(
-        fromWallet,
-        order.inAmount,
-        request.fromTokenId,
-        'down'
-      )
+      //
+      // Houdini repeats the requested amount as a JSON number, which keeps
+      // about 16 digits and can round an 18-decimal amount up by a few wei. An
+      // order for that same number asks for exactly what the user entered.
+      const fromNativeAmount =
+        !reverseQuote && order.inAmount === Number(exchangeAmount)
+          ? request.nativeAmount
+          : floatToNativeAmount(
+              fromWallet,
+              order.inAmount,
+              request.fromTokenId,
+              'down'
+            )
       const toNativeAmount = floatToNativeAmount(
         toWallet,
         order.outAmount,
