@@ -135,3 +135,20 @@ describe('makeSwapPluginQuote saved transaction', function () {
     assert.equal(warnings[0], 'fake could not save feedface: Error: disk full')
   })
 })
+
+describe('makeSwapPluginQuote order id', function () {
+  it('uses the broadcast transaction id for a DEX swap', async function () {
+    assert.equal(await approveWith({ isDex: true }), BROADCAST_TXID)
+  })
+
+  it('keeps the order id the provider returned', async function () {
+    assert.equal(
+      await approveWith({ isDex: true, orderId: 'order-1' }),
+      'order-1'
+    )
+  })
+
+  it('has no order id for other swaps that returned none', async function () {
+    assert.equal(await approveWith({ isDex: false }), undefined)
+  })
+})

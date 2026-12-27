@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- changed: Bridgeless quotes are marked as estimates
+- fixed: Bridgeless swaps report the resolved deposit order id instead of a `{{TXID}}` placeholder
+- fixed: Rango swaps report the Rango request id as their order id
+- fixed: DEX swaps without a provider order id always report the broadcast transaction id
+- fixed: Rango shows unsupported pairs and amounts above the maximum instead of a false minimum
+- fixed: Bridgeless reports an empty token list as a provider error
+- fixed: Keep the Rango API key out of fetch errors
+- fixed: Swaps save the broadcast transaction
+- fixed: Rango quotes routes that have no maximum
+- fixed: Sent swaps no longer show an error when a later save or submit fails
+
 ## 2.57.0 (2026-09-25)
 
 - added: MoonPay Trade swap provider

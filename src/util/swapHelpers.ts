@@ -188,7 +188,7 @@ export async function makeSwapPluginQuote(
       )
 
       if (quoteId == null && swapInfo.isDex === true) {
-        quoteId = tx.txid
+        quoteId = broadcastedTransaction.txid
       }
 
       // The swap is on its way, so a failed save must not look like a failed
