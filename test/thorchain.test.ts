@@ -27,8 +27,10 @@ import {
   runQuote
 } from './fakeEdgeServers'
 import {
+  ETH_ADDRESS,
   makeBtcToEthRequest,
   makeDepositingRuneWallet,
+  makeFakeToken,
   makeFakeWallet
 } from './fakeSwapWallets'
 
@@ -246,6 +248,11 @@ const makeRuneWallet = (): EdgeCurrencyWallet =>
 const POOLS = [
   { asset: 'BASE.ETH', assetPrice: '2000', assetPriceUSD: '4000' },
   { asset: 'BTC.BTC', assetPrice: '50000', assetPriceUSD: '100000' },
+  {
+    asset: 'ETH.USDC-0XA0B86991C6218B36C1D19D4A2E9EB0CE3606EB48',
+    assetPrice: '0.5',
+    assetPriceUSD: '1'
+  },
   { asset: 'GAIA.ATOM', assetPrice: '2.5', assetPriceUSD: '5' },
   { asset: 'THOR.RUNE', assetPrice: '1', assetPriceUSD: '2' },
   { asset: 'TRON.TRX', assetPrice: '0.1', assetPriceUSD: '0.2' }
@@ -262,13 +269,18 @@ const makeInbound = (chain: string, dustThreshold: string): FakeInbound => ({
   dust_threshold: dustThreshold
 })
 
-const makeNodeQuote = (expectedAmountOut: string): EdgeFetchResponse =>
+const makeNodeQuote = (
+  expectedAmountOut: string,
+  vault: string = GAIA_VAULT,
+  router?: string
+): EdgeFetchResponse =>
   makeFakeResponse(200, {
     expected_amount_out: expectedAmountOut,
     expiry: 1692149478,
-    inbound_address: GAIA_VAULT,
+    inbound_address: vault,
     memo: QUOTE_MEMO,
     recommended_min_amount_in: '1000000',
+    router,
     streaming_swap_blocks: 0
   })
 
@@ -731,4 +743,69 @@ describe('thorchain below-minimum errors', function () {
     )
     assert.match(String(error), /Could not get quote: .*trading is halted/)
   })
+})
+
+describe('thorchain token swaps', function () {
+  const USDC = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48'
+  const LOOK_ALIKE = '0x1111111111111111111111111111111111111111'
+  const USDC_POOL = `ETH.USDC-${USDC.toUpperCase()}`
+
+  /** `usdc` is the real token, and `fake` is a custom one with its code. */
+  const makeEthWallet = (): EdgeCurrencyWallet =>
+    makeFakeWallet('ethereum', 'ETH', ETH_ADDRESS, '1000000000000000000', {
+      usdc: makeFakeToken('USDC', USDC, '1000000'),
+      fake: makeFakeToken('USDC', LOOK_ALIKE, '1000000')
+    })
+
+  const quoteToken = async (
+    side: 'source' | 'destination',
+    tokenWallet: EdgeCurrencyWallet,
+    tokenId: string
+  ): Promise<NodeQuoteResult> => {
+    const runeWallet = makeDepositingRuneWallet(RUNE_ADDRESS).wallet
+    const isSource = side === 'source'
+    // The approval encoder rejects a mixed-case address with a bad checksum:
+    const vault = ETH_ADDRESS.toLowerCase()
+    return await quoteWithNode(
+      {
+        fromWallet: isSource ? tokenWallet : runeWallet,
+        fromTokenId: isSource ? tokenId : null,
+        toWallet: isSource ? runeWallet : tokenWallet,
+        toTokenId: isSource ? null : tokenId,
+        nativeAmount: '100000000',
+        quoteFor: 'from'
+      },
+      () => makeNodeQuote('200000000', vault, vault)
+    )
+  }
+
+  for (const side of ['source', 'destination'] as const) {
+    it(`quotes a ${side} token by its contract`, async function () {
+      const { quote, error, asked } = await quoteToken(
+        side,
+        makeEthWallet(),
+        'usdc'
+      )
+      assert.exists(quote, String(error))
+      const param = side === 'source' ? 'from_asset' : 'to_asset'
+      assert.equal(asked[0].get(param), USDC_POOL)
+    })
+
+    it(`refuses a ${side} token that reuses a pool's code`, async function () {
+      const { error, asked } = await quoteToken(side, makeEthWallet(), 'fake')
+      assert.equal(error?.name, 'SwapCurrencyError')
+      assert.lengthOf(asked, 0)
+    })
+
+    it(`refuses a ${side} token with no contract`, async function () {
+      const xrpWallet = makeFakeWallet('ripple', 'XRP', 'rTest', '1000000', {
+        usd: {
+          ...makeFakeToken('USD', '', '1000000'),
+          networkLocation: { currency: 'USD', issuer: 'rIssuer' }
+        }
+      })
+      const { error } = await quoteToken(side, xrpWallet, 'usd')
+      assert.equal(error?.name, 'SwapCurrencyError')
+    })
+  }
 })

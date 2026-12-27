@@ -35,6 +35,7 @@ import { div18 } from '../../../util/biggystringplus'
 import { edgeServersOf, InfoCache } from '../../../util/edgeServers'
 import {
   checkInvalidTokenIds,
+  getContractAddresses,
   getMaxSwappable,
   InvalidTokenIds,
   isLikeKind,
@@ -615,11 +616,22 @@ export function makeThorchainBasedPlugin(
     const poolJson = await poolResponse.json()
     const pools = asPools(poolJson)
 
+    // Tokens without a contract, such as those on XRP Ledger, have no pool:
+    const getTokenContracts = (): ReturnType<typeof getContractAddresses> => {
+      try {
+        return getContractAddresses(request)
+      } catch (error: unknown) {
+        log(String(error))
+        throw new SwapCurrencyError(swapInfo, request)
+      }
+    }
+    const { fromContractAddress, toContractAddress } = getTokenContracts()
     const sourcePool = getPool(
       request,
       swapInfo,
       fromMainnetCode,
       fromCurrencyCode,
+      fromContractAddress,
       pools
     )
     const [
@@ -637,6 +649,7 @@ export function makeThorchainBasedPlugin(
       swapInfo,
       toMainnetCode,
       toCurrencyCode,
+      toContractAddress,
       pools
     )
 
@@ -1082,6 +1095,9 @@ const PROVIDER_BASE_ASSET: { [swapPluginId: string]: string } = {
   mayaprotocol: 'MAYA.CACAO'
 }
 
+/** These chains' own tokens have pool names with no contract, like THOR.TCY. */
+const UNSUFFIXED_TOKEN_CHAINS = ['MAYA', 'THOR']
+
 /**
  * Create a fake pool for a provider's own base asset, which has no pool of its
  * own. Its price in itself is 1; the BTC pool supplies the USD price.
@@ -1109,13 +1125,20 @@ export const getPool = (
   swapInfo: EdgeSwapInfo,
   mainnetCode: string,
   tokenCode: string,
+  /** Undefined for a chain's main asset. */
+  contractAddress: string | undefined,
   pools: Pool[]
 ): Pool => {
   const wantedAsset = `${mainnetCode}.${tokenCode}`
+  const isUnsuffixed =
+    contractAddress == null || UNSUFFIXED_TOKEN_CHAINS.includes(mainnetCode)
 
+  // A custom token can use any code, so the contract has to match too:
   const pool = pools.find(pool => {
-    const [asset] = pool.asset.split('-')
-    return asset === wantedAsset
+    const [asset, poolContract] = pool.asset.split('-')
+    if (asset !== wantedAsset) return false
+    if (poolContract == null) return isUnsuffixed
+    return poolContract.toLowerCase() === contractAddress?.toLowerCase()
   })
   if (pool != null) return pool
 

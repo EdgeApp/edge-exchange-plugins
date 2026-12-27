@@ -213,7 +213,14 @@ describe(`getPool`, function () {
   // as a base asset (assetPrice '1') put the 'to' quote out by the whole
   // RUNE/CACAO ratio — ~3.58x here.
   it('maya prices RUNE from its real pool, not as a base asset', function () {
-    const pool = getPool(fakeRequest, mayaSwapInfo, 'THOR', 'RUNE', mayaPools)
+    const pool = getPool(
+      fakeRequest,
+      mayaSwapInfo,
+      'THOR',
+      'RUNE',
+      undefined,
+      mayaPools
+    )
     assert.equal(pool.asset, 'THOR.RUNE')
     assert.equal(pool.assetPrice, '3.578525528664948')
   })
@@ -221,38 +228,86 @@ describe(`getPool`, function () {
   // THORChain lists no pool for its own base asset, so it still gets a
   // synthetic one priced at 1.
   it('thorchain synthesizes a RUNE pool priced at 1', function () {
-    const pool = getPool(fakeRequest, thorSwapInfo, 'THOR', 'RUNE', thorPools)
+    const pool = getPool(
+      fakeRequest,
+      thorSwapInfo,
+      'THOR',
+      'RUNE',
+      undefined,
+      thorPools
+    )
     assert.equal(pool.asset, 'THOR.RUNE')
     assert.equal(pool.assetPrice, '1')
   })
 
   it('maya synthesizes a CACAO pool priced at 1', function () {
-    const pool = getPool(fakeRequest, mayaSwapInfo, 'MAYA', 'CACAO', mayaPools)
+    const pool = getPool(
+      fakeRequest,
+      mayaSwapInfo,
+      'MAYA',
+      'CACAO',
+      undefined,
+      mayaPools
+    )
     assert.equal(pool.asset, 'MAYA.CACAO')
     assert.equal(pool.assetPrice, '1')
   })
 
   it('uses the real pool for a provider-native token', function () {
-    const thorTcy = getPool(fakeRequest, thorSwapInfo, 'THOR', 'TCY', thorPools)
+    const thorTcy = getPool(
+      fakeRequest,
+      thorSwapInfo,
+      'THOR',
+      'TCY',
+      'tcy',
+      thorPools
+    )
     assert.equal(thorTcy.assetPrice, '0.0189')
     const mayaMaya = getPool(
       fakeRequest,
       mayaSwapInfo,
       'MAYA',
       'MAYA',
+      'maya',
       mayaPools
     )
     assert.equal(mayaMaya.assetPrice, '1234.5')
   })
 
   it('matches a token pool despite its contract-address suffix', function () {
-    const pool = getPool(fakeRequest, thorSwapInfo, 'ETH', 'USDC', thorPools)
+    const pool = getPool(
+      fakeRequest,
+      thorSwapInfo,
+      'ETH',
+      'USDC',
+      '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48',
+      thorPools
+    )
     assert.equal(pool.assetPrice, '2.34')
+  })
+
+  it('rejects a token that only shares a code with a pool', function () {
+    for (const code of ['BTC', 'USDC']) {
+      const chain = code === 'BTC' ? 'BTC' : 'ETH'
+      assert.throws(
+        () =>
+          getPool(
+            fakeRequest,
+            thorSwapInfo,
+            chain,
+            code,
+            '0x000000000000000000000000000000000000dead',
+            thorPools
+          ),
+        /does not support/
+      )
+    }
   })
 
   it('throws for an asset with no pool', function () {
     assert.throws(
-      () => getPool(fakeRequest, mayaSwapInfo, 'LTC', 'LTC', mayaPools),
+      () =>
+        getPool(fakeRequest, mayaSwapInfo, 'LTC', 'LTC', undefined, mayaPools),
       /does not support/
     )
   })
@@ -261,7 +316,15 @@ describe(`getPool`, function () {
   // there — it would price CACAO at 1 RUNE.
   it('does not synthesize another protocol base asset', function () {
     assert.throws(
-      () => getPool(fakeRequest, thorSwapInfo, 'MAYA', 'CACAO', thorPools),
+      () =>
+        getPool(
+          fakeRequest,
+          thorSwapInfo,
+          'MAYA',
+          'CACAO',
+          undefined,
+          thorPools
+        ),
       /does not support/
     )
   })
