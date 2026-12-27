@@ -36,7 +36,7 @@
     "precommit": "lint-staged && npm-run-all types test",
     "prepare": "husky install && npm-run-all clean node types webpack",
     "start": "webpack serve",
-    "test": "nyc mocha 'test/**/*.test.ts'",
+    "test": "node -r sucrase/register --test Masonfile.test.ts && nyc mocha 'test/**/*.test.ts'",
     "types": "tsc",
     "mapctl": "node -r sucrase/register scripts/mapctl.ts",
     "webpack": "webpack && cp -r android/src/main/assets/edge-exchange-plugins dist",
@@ -58,6 +58,7 @@
     "xrpl": "^2.10.0"
   },
   "devDependencies": {
+    "@edge.app/mason-types": "2.9.1",
     "@types/chai": "^4.2.9",
     "@types/mocha": "^7.0.1",
     "@types/node": "^16.11.18",
@@ -97,7 +98,7 @@
     "stream-browserify": "^3.0.0",
     "stream-http": "^3.2.0",
     "sucrase": "^3.9.5",
-    "typescript": "~4.9.5",
+    "typescript": "~5.0.4",
     "url": "^0.11.3",
     "webpack": "^5.104.1",
     "webpack-cli": "^5.1.4",

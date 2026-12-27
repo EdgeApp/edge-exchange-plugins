@@ -64,6 +64,34 @@ To debug this project, run `npm run start` to start a Webpack server, and then u
 
 To enable in edge-react-gui please make sure that the appropriate truthy value (can be object) is included into `env.json`, and that the new `env.json` values are updated on the server building and delivering the app. Since `env.json` is gitignored, plugins may be enabled on your local dev environment but will not be enabled for `develop` or `master` (release) builds until the `env.json` on that build server is updated to include the new plugin.
 
+## Edge server init options
+
+Plugins that read Edge's info or rates servers take the lists from their own init options. Each key is optional, and a missing, empty or malformed list means Edge's production servers:
+
+| Key | Default | Read by |
+| --- | --- | --- |
+| `infoServers` | `https://info1.edge.app`, `https://info2.edge.app` | lifi, rango, swapkit, swapkitv3, thorchain, mayaprotocol, xrpdex |
+| `ratesServers` | `https://rates1.edge.app`, `https://rates2.edge.app` | exolix |
+| `ratesServersV3` | `https://rates3.edge.app`, `https://rates4.edge.app` | rango |
+
+edge-core-js hands each plugin only its own init options, so set the lists on every plugin that should use other servers:
+
+```js
+const servers = {
+  infoServers: ['https://info.example.test'],
+  ratesServers: ['https://rates.example.test'],
+  ratesServersV3: ['https://rates3.example.test']
+}
+
+const context = await makeEdgeContext({
+  // Plus other options as required...
+  plugins: {
+    rango: { rangoApiKey: '...', ...servers },
+    thorchain: { ...servers }
+  }
+})
+```
+
 # Adding Your Exchange
 
 To test your exchange plugin, build the full application at [`edge-react-gui`](https://github.com/EdgeApp/edge-react-gui). Follow the README there for instructions on building and running the app.
