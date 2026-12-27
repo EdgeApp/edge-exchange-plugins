@@ -328,6 +328,9 @@ changenow.set('hrk', null)
 // Display Name: huf
 changenow.set('huf', null)
 
+// Display Name: hyperevm
+changenow.set('hyperevm', 'hyperevm')
+
 // Currency Count: 1
 // Display Name: icx
 changenow.set('icx', null)

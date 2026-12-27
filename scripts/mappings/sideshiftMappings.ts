@@ -68,7 +68,7 @@ sideshift.set('fantom', 'fantom')
 sideshift.set('grs', 'groestlcoin')
 
 // Display Name: hyperevm
-sideshift.set('hyperevm', null)
+sideshift.set('hyperevm', 'hyperevm')
 
 // Display Name: icp
 sideshift.set('icp', null)

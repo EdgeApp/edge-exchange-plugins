@@ -3687,5 +3687,14 @@
         "tokenCode": "pls"
       }
     ]
+  ],
+  [
+    "hyperevm",
+    [
+      {
+        "contractAddress": null,
+        "tokenCode": "hype"
+      }
+    ]
   ]
 ]

@@ -4,6 +4,7 @@
 
 - added: HyperCore swaps via LI.FI, MoonPay Trade and Exolix
 - added: (Swapter) Swaps into HyperCore HYPE
+- added: (ChangeNOW, SideShift) HyperEVM swaps
 - fixed: Swap quotes label token-denominated fees with their token
 - fixed: (LI.FI) Quotes from Solana
 

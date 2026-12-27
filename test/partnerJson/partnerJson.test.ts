@@ -72,6 +72,15 @@ const avaxWallet = {
     getTokenId: evmGetTokenId
   }
 }
+const hyperEvmWallet = {
+  currencyInfo: {
+    currencyCode: 'HYPE',
+    pluginId: 'hyperevm'
+  },
+  currencyConfig: {
+    getTokenId: evmGetTokenId
+  }
+}
 const ethWallet = {
   currencyInfo: {
     currencyCode: 'ETH',
@@ -316,6 +325,49 @@ describe(`swap btc to avax`, function () {
       fromCurrencyCode: 'BTC',
       toMainnetCode: 'AVAX_C',
       toCurrencyCode: 'AVAX'
+    })
+  })
+})
+
+describe(`swap btc to HyperEVM`, function () {
+  const makeRequest = (toTokenId: string | null): EdgeSwapRequest => ({
+    fromTokenId: null,
+    toTokenId,
+    nativeAmount: '100000000',
+    quoteFor: 'from',
+    // @ts-expect-error
+    fromWallet: btcWallet,
+    // @ts-expect-error
+    toWallet: hyperEvmWallet
+  })
+
+  it('changenow', async function () {
+    const result = await changenow(makeRequest(null))
+    return assert.deepEqual(result, {
+      fromMainnetCode: 'btc',
+      fromCurrencyCode: 'BTC',
+      toMainnetCode: 'hyperevm',
+      toCurrencyCode: 'HYPE'
+    })
+  })
+  it('sideshift', async function () {
+    const result = await sideshift(makeRequest(null))
+    return assert.deepEqual(result, {
+      fromMainnetCode: 'bitcoin',
+      fromCurrencyCode: 'BTC',
+      toMainnetCode: 'hyperevm',
+      toCurrencyCode: 'HYPE'
+    })
+  })
+  it('sideshift token', async function () {
+    const result = await sideshift(
+      makeRequest('b88339cb7199b77e23db6e890353e22632ba630f')
+    )
+    return assert.deepEqual(result, {
+      fromMainnetCode: 'bitcoin',
+      fromCurrencyCode: 'BTC',
+      toMainnetCode: 'hyperevm',
+      toCurrencyCode: 'USDC'
     })
   })
 })
