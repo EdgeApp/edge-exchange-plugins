@@ -1,4 +1,5 @@
 import { add, div, gt, max, mul, round } from 'biggystring'
+import { asJSON } from 'cleaners'
 import {
   EdgeCurrencyWallet,
   EdgeFetchFunction,
@@ -10,7 +11,7 @@ import {
   EdgeTokenId
 } from 'edge-core-js/types'
 
-import { EdgeSwapRequestPlugin } from '../swap/types'
+import { asV3RatesParams, EdgeSwapRequestPlugin } from '../swap/types'
 import { getCodes } from './swapHelpers'
 
 export interface QueryParams {
@@ -216,6 +217,49 @@ export const fetchRatesV3 = async (
   timeout?: number
 ): Promise<EdgeFetchResponse> => {
   return await multiFetch(fetch, servers, path, options, timeout)
+}
+
+/**
+ * The current USD price of one whole coin, or undefined when the rates servers
+ * have none. `serverTimeoutMs` is how long one server gets before the next is
+ * asked too, and the whole lookup, body included, gets room for all of them.
+ */
+export const fetchUsdRate = async (
+  fetch: EdgeFetchFunction,
+  servers: readonly string[],
+  pluginId: string,
+  tokenId: EdgeTokenId,
+  serverTimeoutMs: number = 5000
+): Promise<number | undefined> => {
+  const readRate = async (): Promise<number | undefined> => {
+    const response = await fetchRatesV3(
+      fetch,
+      servers,
+      'v3/rates',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targetFiat: 'USD',
+          crypto: [
+            { isoDate: new Date().toISOString(), asset: { pluginId, tokenId } }
+          ],
+          fiat: []
+        })
+      },
+      serverTimeoutMs
+    )
+    const text = await response.text()
+    if (!response.ok) {
+      throw new Error(`Rates server error ${response.status}: ${text}`)
+    }
+    const rate = asJSON(asV3RatesParams)(text).crypto[0]?.rate
+    return rate != null && rate > 0 ? rate : undefined
+  }
+  return await promiseWithTimeout(
+    readRate(),
+    serverTimeoutMs * (servers.length + 1)
+  )
 }
 
 export const prettyLogObject = (val: any): void =>

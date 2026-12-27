@@ -3,8 +3,10 @@ import { EdgeFetchFunction } from 'edge-core-js/types'
 import { afterEach, beforeEach, describe, it } from 'mocha'
 
 import { scaleNativeAmount } from '../src/swap/defi/bridgeless'
+import { DEFAULT_RATES_SERVERS_V3 } from '../src/util/edgeServers'
 import {
   fetchProvider,
+  fetchUsdRate,
   makeQueryParams,
   promiseWithTimeout,
   PROVIDER_TIMEOUT_MS
@@ -140,5 +142,55 @@ describe('fetchProvider', function () {
       throw new Error('socket hang up')
     })
     assert.equal(error, 'Error: socket hang up')
+  })
+})
+
+describe('fetchUsdRate', function () {
+  const reply = async (): Promise<unknown> => ({
+    ok: true,
+    status: 200,
+    text: async () =>
+      JSON.stringify({
+        targetFiat: 'USD',
+        crypto: [
+          {
+            isoDate: '2027-01-26T00:00:00.000Z',
+            asset: { pluginId: 'ethereum', tokenId: null },
+            rate: 3000
+          }
+        ],
+        fiat: []
+      })
+  })
+  const never = async (): Promise<any> => await new Promise(() => {})
+  const getRate = async (fetch: Function): Promise<number | undefined> =>
+    await fetchUsdRate(
+      (fetch as unknown) as EdgeFetchFunction,
+      DEFAULT_RATES_SERVERS_V3,
+      'ethereum',
+      null,
+      20
+    )
+
+  it('asks the second server when the first one hangs', async function () {
+    const uris: string[] = []
+    const rate = await getRate(async (uri: string) => {
+      uris.push(uri)
+      return await (uris.length === 1 ? never() : reply())
+    })
+    assert.equal(rate, 3000)
+    assert.lengthOf(new Set(uris), 2)
+  })
+
+  it('stops waiting for a body that never arrives', async function () {
+    const error = await getRate(async () => ({
+      ok: true,
+      status: 200,
+      text: never
+    })).then(
+      () => assert.fail('expected a rejection'),
+      (error: unknown) => String(error)
+    )
+    assert.equal(error, 'Error: PROMISE_TIMEOUT')
   })
 })
