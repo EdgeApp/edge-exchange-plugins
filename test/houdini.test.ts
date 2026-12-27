@@ -78,14 +78,16 @@ const toResponse = (cached: CachedResponse): FetchResponseLike => ({
 })
 
 /** The last create-exchange request body, for asserting what went out. */
-let lastExchangeBody: string | undefined
+interface ExchangeCapture {
+  body?: string
+}
 
 /**
  * Disk-caching fetch. Replays a saved fixture when present; otherwise hits the
  * live API, persists the response, and retries once on a rate-limit response
  * after the server-reported backoff.
  */
-const cachingFetch = async (
+const makeCachingFetch = (exchange: ExchangeCapture) => async (
   url: string,
   opts: {
     method?: string
@@ -104,7 +106,7 @@ const cachingFetch = async (
   const method = opts.method ?? 'GET'
   const body = opts.body ?? ''
   if (method === 'POST' && url.endsWith('/exchanges')) {
-    lastExchangeBody = body
+    exchange.body = body
   }
   const file = fixturePath(method, url, body)
 
@@ -329,6 +331,9 @@ describe('houdini', function () {
       ? { apiKey: 'CACHE_REPLAY', apiSecret: 'CACHE_REPLAY' }
       : config.HOUDINI_INIT
 
+  const exchange: ExchangeCapture = {}
+  const cachingFetch = makeCachingFetch(exchange)
+
   // Minimal plugin options: only `initOptions`, `io.fetch`/`io.fetchCors`, and
   // `log` are touched by the plugin.
   const pluginOpts = ({
@@ -372,7 +377,7 @@ describe('houdini', function () {
     request: EdgeSwapRequest
   ): Promise<EdgeSwapQuote> => {
     capture.depositAddress = undefined
-    lastExchangeBody = undefined
+    exchange.body = undefined
     return await plugin.fetchSwapQuote(request, undefined, { infoPayload: {} })
   }
 
@@ -445,8 +450,8 @@ describe('houdini', function () {
     expect(capture.depositAddress).is.a('string')
 
     // The order carried the pasted address and the destination tag:
-    expect(lastExchangeBody).is.a('string')
-    const orderBody = JSON.parse(lastExchangeBody ?? '{}')
+    expect(exchange.body).is.a('string')
+    const orderBody = JSON.parse(exchange.body ?? '{}')
     expect(orderBody.addressTo).equals('rPT1Sjq2YGrBMTttX4GZHjKu9dyfzbpAYe')
     expect(orderBody.destinationTag).equals('12345')
   })
@@ -494,8 +499,8 @@ describe('houdini', function () {
     expect(capture.depositAddress).is.a('string')
 
     // The order pays the pasted address:
-    expect(lastExchangeBody).is.a('string')
-    const orderBody = JSON.parse(lastExchangeBody ?? '{}')
+    expect(exchange.body).is.a('string')
+    const orderBody = JSON.parse(exchange.body ?? '{}')
     expect(orderBody.addressTo).equals(toAddress)
 
     // The transaction records a send of the token, not of TRX:
