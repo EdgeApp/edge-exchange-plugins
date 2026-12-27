@@ -159,11 +159,12 @@ export async function fetchWaterfall(
   options?: any,
   timeout: number = 5000
 ): Promise<EdgeFetchResponse> {
+  // The query can carry an API key, so no error message may include it:
+  const [endpoint] = path.split('?')
   const funcs = servers.map(server => async () => {
-    const result = await fetch(server + '/' + path, options)
+    const result = await hideErrorQuery(fetch(server + '/' + path, options))
     if (typeof result !== 'object') {
-      const msg = `Invalid return value ${path} in ${server}`
-      throw new Error(msg)
+      throw new Error(`Invalid return value ${endpoint} in ${server}`)
     }
     return result
   })
@@ -389,6 +390,18 @@ export function nativeToDenomination(
 ): string {
   const multiplier = getTokenMultiplier(wallet, tokenId)
   return div(nativeAmount, multiplier, multiplier.length)
+}
+
+/**
+ * Drops the query from any URL that the promise's error quotes, since it can
+ * hold an API key. An error that quotes none is thrown as it is.
+ */
+export async function hideErrorQuery<T>(promise: Promise<T>): Promise<T> {
+  return await promise.catch((error: unknown) => {
+    const message = errorMessage(error)
+    const safeMessage = message.replace(/(https?:\/\/[^\s?]+)\?\S*/g, '$1')
+    throw safeMessage === message ? error : new Error(safeMessage)
+  })
 }
 
 /** The text of anything thrown, which need not be an `Error`. */

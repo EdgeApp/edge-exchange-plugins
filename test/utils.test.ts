@@ -1,8 +1,14 @@
 import { assert } from 'chai'
+import { EdgeFetchFunction } from 'edge-core-js/types'
 import { describe, it } from 'mocha'
 
 import { scaleNativeAmount } from '../src/swap/defi/bridgeless'
-import { asyncWaterfall, makeQueryParams, snooze } from '../src/util/utils'
+import {
+  asyncWaterfall,
+  fetchWaterfall,
+  makeQueryParams,
+  snooze
+} from '../src/util/utils'
 
 describe(`makeQueryParams`, function () {
   it('simple query params', function () {
@@ -49,6 +55,50 @@ describe(`scaleNativeAmount`, function () {
 
   it('returns zero when rounding down a tiny amount below precision', function () {
     assert.equal(scaleNativeAmount('1', 18, 6, 'down'), '0')
+  })
+})
+
+describe('fetchWaterfall', function () {
+  it('keeps the query out of its error message', async function () {
+    const badFetch = ((async () => 'text') as unknown) as EdgeFetchFunction
+    const message = await fetchWaterfall(
+      badFetch,
+      ['https://example.com'],
+      'basic/swap?apiKey=secret'
+    ).catch((error: unknown) => String(error))
+    assert.equal(
+      message,
+      'Error: Invalid return value basic/swap in https://example.com'
+    )
+  })
+
+  it('keeps the query out of a failed request', async function () {
+    // The wording of node-fetch, which quotes the whole URL:
+    const badFetch = ((async (uri: string) => {
+      throw new Error(`request to ${uri} failed, reason: ENOTFOUND`)
+    }) as unknown) as EdgeFetchFunction
+    const message = await fetchWaterfall(
+      badFetch,
+      ['https://example.com'],
+      'basic/swap?apiKey=secret&amount=1'
+    ).catch((error: unknown) => String(error))
+    assert.equal(
+      message,
+      'Error: request to https://example.com/basic/swap failed, reason: ENOTFOUND'
+    )
+  })
+
+  it('passes on an error that quotes no query', async function () {
+    const failure = new TypeError('Network request failed')
+    const badFetch = ((async () => {
+      throw failure
+    }) as unknown) as EdgeFetchFunction
+    const error = await fetchWaterfall(
+      badFetch,
+      ['https://example.com'],
+      'pools?apiKey=secret'
+    ).catch((error: unknown) => error)
+    assert.equal(error, failure)
   })
 })
 
