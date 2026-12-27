@@ -234,25 +234,20 @@ Each rule below comes from a shipped defect:
 Define cleaners:
 
 ```typescript
-import { asArray, asBoolean, asEither, asNumberString, asObject, asString, asValue } from 'cleaners'
+import { asArray, asObject, asOptional, asString, asValue } from 'cleaners'
 
-const asLimitError = asObject({
-  code: asValue('BELOW_LIMIT', 'ABOVE_LIMIT'),
-  message: asString,
-  sourceLimitAmount: asNumberString,
-  destinationLimitAmount: asNumberString
-})
-
-const asRegionError = asObject({ code: asValue('REGION_UNSUPPORTED'), message: asString })
-const asCurrencyError = asObject({
-  code: asValue('CURRENCY_UNSUPPORTED'),
-  message: asString,
-  sourceCurrencyUnsupported: asBoolean,
-  destinationCurrencyUnsupported: asBoolean
-})
+import { asNumberString } from '../types'
 
 const asErrorResponse = asObject({
-  errors: asArray(asEither(asLimitError, asRegionError, asCurrencyError))
+  errors: asArray(
+    asObject({
+      code: asValue('REGION_UNSUPPORTED', 'CURRENCY_UNSUPPORTED', 'BELOW_LIMIT', 'ABOVE_LIMIT'),
+      message: asOptional(asString),
+      // Optional: a limit error without its bound is still a limit error.
+      sourceLimitAmount: asOptional(asNumberString),
+      destinationLimitAmount: asOptional(asNumberString)
+    })
+  )
 })
 ```
 
@@ -283,7 +278,7 @@ if ('errors' in quoteReply) {
 
   // 3. Limits
   const limitError = errors.find(e => e.code === 'BELOW_LIMIT' || e.code === 'ABOVE_LIMIT')
-  if (limitError && 'sourceLimitAmount' in limitError) {
+  if (limitError != null) {
     if (quoteFor === 'max') throw new Error('Max quote cannot return limit error')
     const limitAmount =
       quoteFor === 'from' ? limitError.sourceLimitAmount : limitError.destinationLimitAmount
@@ -294,10 +289,10 @@ if ('errors' in quoteReply) {
     // sends native units, drop the conversion; converting again inflates the
     // limit by 10^decimals. Round toward the provider either way: a minimum up
     // and a maximum down, so rounding never widens the range it accepts.
-    const nativeLimit =
-      limitError.code === 'BELOW_LIMIT'
-        ? ceil(denominationToNative(limitWallet, limitAmount, limitTokenId), 0)
-        : floor(denominationToNative(limitWallet, limitAmount, limitTokenId), 0)
+    const rawLimit =
+      limitAmount == null ? undefined : denominationToNative(limitWallet, limitAmount, limitTokenId)
+    const round = limitError.code === 'BELOW_LIMIT' ? ceil : floor
+    const nativeLimit = rawLimit == null ? undefined : round(rawLimit, 0)
     throw limitError.code === 'BELOW_LIMIT'
       ? new SwapBelowLimitError(swapInfo, nativeLimit, quoteFor)
       : new SwapAboveLimitError(swapInfo, nativeLimit, quoteFor)

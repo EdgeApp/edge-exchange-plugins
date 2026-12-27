@@ -62,6 +62,8 @@ interface FakeWalletOpts {
   multiplier: string
   evmChainId?: number
   balanceMap?: Map<string | null, string>
+  /** Overrides the single-address default, in engine order. */
+  addresses?: Array<{ addressType: string; publicAddress: string }>
   /** Records every spend the plugin asks the engine to price. */
   spendLog?: EdgeSpendInfo[]
 }
@@ -69,6 +71,7 @@ interface FakeWalletOpts {
 const makeFakeWallet = (opts: FakeWalletOpts): EdgeCurrencyWallet => {
   const {
     address,
+    addresses = [{ addressType: 'publicAddress', publicAddress: address }],
     balanceMap = new Map(),
     currencyCode,
     evmChainId,
@@ -115,7 +118,7 @@ const makeFakeWallet = (opts: FakeWalletOpts): EdgeCurrencyWallet => {
       }
     },
     async getAddresses() {
-      return [{ addressType: 'publicAddress', publicAddress: address }]
+      return addresses
     },
     async getMaxSpendable(spendInfo: EdgeSpendInfo) {
       checkSpend(spendInfo)
@@ -490,6 +493,29 @@ describe('template limits', function () {
     )
   })
 
+  it('keeps a limit error that names no bound', async function () {
+    // Regression shape: requiring the bound fails the cleaner, and a
+    // below-limit amount then surfaces as an unreadable response.
+    const plugin = makePlugin({ quoteErrors: [{ code: 'BELOW_LIMIT' }] })
+
+    await assertRejects(
+      async () =>
+        await plugin.fetchSwapQuote(
+          {
+            fromWallet: makeEthWallet(new Map([[null, ETH_BALANCE]])),
+            fromTokenId: null,
+            toWallet: makeXrpWallet(),
+            toTokenId: null,
+            nativeAmount: '10000000000000000',
+            quoteFor: 'from'
+          },
+          undefined,
+          { infoPayload: {} }
+        ),
+      'SwapBelowLimitError'
+    )
+  })
+
   it('ranks multiple errors by priority, not array order', async function () {
     // The API returns every applicable error at once, so the plugin picks. The
     // documented order is region, then currency, then limit. Here the limit
@@ -653,6 +679,40 @@ describe('template cleaners', function () {
 })
 
 describe('template guards', function () {
+  it('pays a Zcash wallet at its transparent address', async function () {
+    // Regression shape: Zcash lists its unified address first. A central
+    // exchange cannot pay that one, which strands the payout.
+    const requestLog: string[] = []
+    const plugin = makePlugin({ requestLog })
+
+    await plugin.fetchSwapQuote(
+      {
+        fromWallet: makeEthWallet(new Map([[null, ETH_BALANCE]])),
+        fromTokenId: null,
+        toWallet: makeFakeWallet({
+          pluginId: 'zcash',
+          currencyCode: 'ZEC',
+          address: 'u1unified',
+          addresses: [
+            { addressType: 'unifiedAddress', publicAddress: 'u1unified' },
+            { addressType: 'transparentAddress', publicAddress: 't1clear' }
+          ],
+          multiplier: '100000000'
+        }),
+        toTokenId: null,
+        nativeAmount: '500000000000000000',
+        quoteFor: 'from'
+      },
+      undefined,
+      { infoPayload: {} }
+    )
+
+    assert.lengthOf(requestLog, 2)
+    for (const entry of requestLog) {
+      assert.include(entry, '"destinationAddress":"t1clear"')
+    }
+  })
+
   it('rejects a same-asset swap before any network call', async function () {
     // Regression shape: skipping `checkInvalidTokenIds` lets a self-swap and
     // every blocked asset reach the partner API.

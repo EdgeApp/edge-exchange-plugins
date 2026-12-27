@@ -40,7 +40,7 @@ import {
   SwapOrder
 } from '../../util/swapHelpers'
 import { convertRequest, getAddress, memoType } from '../../util/utils'
-import { asNumberString, EdgeSwapRequestPlugin } from '../types'
+import { asNumberString, EdgeSwapRequestPlugin, StringMap } from '../types'
 import { asOptionalBlank } from './changenow'
 
 const pluginId = 'template'
@@ -50,6 +50,14 @@ export const swapInfo: EdgeSwapInfo = {
   isDex: false,
   displayName: 'TemplateSwap',
   supportEmail: 'support@example.com'
+}
+
+/**
+ * Chains whose default address a central exchange cannot pay or refund. Zcash
+ * lists its unified address first, which strands the payout or the refund.
+ */
+const addressTypeMap: StringMap = {
+  zcash: 'transparentAddress'
 }
 
 const asInitOptions = asObject({
@@ -69,30 +77,22 @@ const orderUri = 'https://example.com/?orderId='
 // TODO: Replace with actual API base URL
 const apiBaseUrl = 'https://api.example.com/api/v1/'
 
-const asTemplateLimitError = asObject({
-  code: asValue('BELOW_LIMIT', 'ABOVE_LIMIT'),
-  message: asString,
-  sourceLimitAmount: asNumberString,
-  destinationLimitAmount: asNumberString
-})
-
-const asTemplateRegionError = asObject({
-  code: asValue('REGION_UNSUPPORTED'),
-  message: asString
-})
-
-const asTemplateCurrencyError = asObject({
-  code: asValue('CURRENCY_UNSUPPORTED'),
-  message: asString
-})
-
 const asTemplateError = asObject({
   errors: asArray(
-    asEither(
-      asTemplateLimitError,
-      asTemplateRegionError,
-      asTemplateCurrencyError
-    )
+    asObject({
+      code: asValue(
+        'REGION_UNSUPPORTED',
+        'CURRENCY_UNSUPPORTED',
+        'BELOW_LIMIT',
+        'ABOVE_LIMIT'
+      ),
+      message: asOptional(asString),
+      // Present on limit errors, and optional there too. Requiring them would
+      // fail the whole response when a provider leaves out the bound. Core's
+      // limit errors render without a number.
+      sourceLimitAmount: asOptional(asNumberString),
+      destinationLimitAmount: asOptional(asNumberString)
+    })
   )
 })
 
@@ -276,8 +276,8 @@ export function makeTemplatePlugin(
 
     // Grab addresses:
     const [fromAddress, toAddress] = await Promise.all([
-      getAddress(fromWallet),
-      getAddress(toWallet)
+      getAddress(fromWallet, addressTypeMap[fromWallet.currencyInfo.pluginId]),
+      getAddress(toWallet, addressTypeMap[toWallet.currencyInfo.pluginId])
     ])
 
     // Convert the native amount to a denomination. A 'max' request never arrives
@@ -369,23 +369,27 @@ export function makeTemplatePlugin(
       const limitError = errors.find(
         error => error.code === 'BELOW_LIMIT' || error.code === 'ABOVE_LIMIT'
       )
-      if (limitError != null && 'sourceLimitAmount' in limitError) {
+      if (limitError != null) {
         const isBelow = limitError.code === 'BELOW_LIMIT'
         // Pick the limit field by which SIDE the user pinned, never by whether
         // the error is a floor or a ceiling. `limitWallet` and `limitTokenId`
         // are the pinned side's, so pairing them with the other side's amount
         // converts through the wrong denomination and reports a limit that is
         // wrong by the ratio between the two assets.
-        const nativeMinMaxAmount = toNativeAmount(
-          limitWallet,
-          isReverseQuote
-            ? limitError.destinationLimitAmount
-            : limitError.sourceLimitAmount,
-          limitTokenId,
-          // A minimum rounds UP and a maximum rounds DOWN, so neither rounding
-          // widens the range the provider actually accepts.
-          isBelow ? 'up' : 'down'
-        )
+        const limitAmount = isReverseQuote
+          ? limitError.destinationLimitAmount
+          : limitError.sourceLimitAmount
+        const nativeMinMaxAmount =
+          limitAmount == null
+            ? undefined
+            : toNativeAmount(
+                limitWallet,
+                limitAmount,
+                limitTokenId,
+                // A minimum rounds UP and a maximum rounds DOWN, so neither
+                // rounding widens the range the provider actually accepts.
+                isBelow ? 'up' : 'down'
+              )
         // NOTE: a provider that reports limits ONLY as errors cannot have its
         // above-limit case clamped by the max probe, because there is no quote
         // to size against. Such a provider should be pre-checked against a
