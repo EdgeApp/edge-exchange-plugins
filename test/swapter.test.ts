@@ -355,6 +355,33 @@ describe('swapter', function () {
     assert.notEqual(probeSpend.spendTargets[0].publicAddress, ETH_ADDRESS)
   })
 
+  it('asks for the deposit range once per swap request', async function () {
+    const countRangeCalls = (log: FakeIoLog): number =>
+      log.uris.filter(uri => uri.endsWith('/adapter/edge/swap/deposit-range'))
+        .length
+
+    const maxLog = makeLog()
+    await fetchQuote(
+      makePlugin(maxLog),
+      makeRequest('0', {
+        fromWallet: makeEthWallet(new Map([[null, '1000000000000000000']])),
+        quoteFor: 'max'
+      })
+    )
+    assert.equal(countRangeCalls(maxLog), 1)
+
+    // The fixed-rate create fails, and the plugin then tries a floating one:
+    const floatLog = makeLog()
+    await expectError(
+      fetchQuote(
+        makePlugin(floatLog, { error: { code: 'internal' } }),
+        makeRequest(IN_RANGE_NATIVE)
+      )
+    )
+    assert.lengthOf(floatLog.createBodies, 2)
+    assert.equal(countRangeCalls(floatLog), 1)
+  })
+
   it('maps the create above-maximum code to an above-limit error', async function () {
     // The range moves with the rate, so an amount that cleared the range check
     // can still be rejected by `create`. Swapter now distinguishes the two

@@ -273,6 +273,20 @@ const toNativeLimit = (
   return bound === 'min' ? ceil(native, 0) : floor(native, 0)
 }
 
+interface SwapterPairInfo {
+  swapterCodes: {
+    fromCurrencyCode: string
+    fromMainnetCode: string
+    toCurrencyCode: string
+    toMainnetCode: string
+  }
+  fromAddress: string
+  toAddress: string
+  /** The deposit range, in the deposit asset's denomination. */
+  min: string
+  max: string
+}
+
 export function makeSwapterPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
   const { io, log } = opts
 
@@ -410,35 +424,19 @@ export function makeSwapterPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
   }
 
   /**
-   * Shared quote setup: gate the direction, resolve Swapter's asset codes and
-   * both addresses, and enforce the pair's deposit range. Creates NO order, so
-   * both the probe and the real quote can call it.
-   *
-   * `enforceMax` is false only for the probe: a max-swap probe deliberately
-   * quotes the whole pre-fee balance to discover the ceiling, so a balance above
-   * the range must clamp through `getMaxSpendable` rather than throw
-   * `SwapAboveLimitError` on an amount the user never asked to send.
+   * Shared quote setup: gate the direction, then resolve Swapter's asset codes,
+   * both addresses and the pair's deposit range. None of these depend on the
+   * amount, so one swap request fetches them once for the probe and for both
+   * create attempts. Creates NO order.
    */
-  const fetchQuoteBase = async (
-    request: EdgeSwapRequestPlugin,
-    enforceMax: boolean
-  ): Promise<{
-    swapterCodes: {
-      fromCurrencyCode: string
-      fromMainnetCode: string
-      toCurrencyCode: string
-      toMainnetCode: string
-    }
-    sourceAmount: string
-    fromAddress: string
-    toAddress: string
-  }> => {
+  const fetchPairInfo = async (
+    request: EdgeSwapRequestPlugin
+  ): Promise<SwapterPairInfo> => {
     const { fromWallet, toWallet, quoteFor } = request
 
     // Swapter's create endpoint only accepts a deposit amount, so reverse
-    // quotes are unsupported. `max` never reaches here: `getMaxSwappable`
-    // rewrites it into a `from` quote before either quote path runs.
-    if (quoteFor !== 'from') {
+    // quotes are unsupported.
+    if (quoteFor === 'to') {
       throw new SwapCurrencyError(swapInfo, request)
     }
 
@@ -455,13 +453,6 @@ export function makeSwapterPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       getAddress(fromWallet, addressTypeMap[fromWallet.currencyInfo.pluginId]),
       getAddress(toWallet, addressTypeMap[toWallet.currencyInfo.pluginId])
     ])
-
-    // Convert the native amount to a denomination:
-    const sourceAmount = nativeToDenomination(
-      fromWallet,
-      request.nativeAmount,
-      request.fromTokenId
-    )
 
     const depositRangeResponse = await fetchCors(
       apiBaseUrl + DEPOSIT_RANGE_PATH,
@@ -494,6 +485,29 @@ export function makeSwapterPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     const depositRangeJson = await depositRangeResponse.json()
     const { min, max } = asSwapterDepositRangeResponse(depositRangeJson)
 
+    return { swapterCodes, fromAddress, toAddress, min, max }
+  }
+
+  /**
+   * Converts the request amount to a denomination and enforces the deposit
+   * range on it.
+   *
+   * `enforceMax` is false only for the probe: a max-swap probe deliberately
+   * quotes the whole pre-fee balance to discover the ceiling, so a balance above
+   * the range must clamp through `getMaxSpendable` rather than throw
+   * `SwapAboveLimitError` on an amount the user never asked to send.
+   */
+  const getSourceAmount = (
+    request: EdgeSwapRequestPlugin,
+    { min, max }: SwapterPairInfo,
+    enforceMax: boolean
+  ): string => {
+    const sourceAmount = nativeToDenomination(
+      request.fromWallet,
+      request.nativeAmount,
+      request.fromTokenId
+    )
+
     if (lt(sourceAmount, min)) {
       throw new SwapBelowLimitError(
         swapInfo,
@@ -508,7 +522,7 @@ export function makeSwapterPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       )
     }
 
-    return { swapterCodes, sourceAmount, fromAddress, toAddress }
+    return sourceAmount
   }
 
   /**
@@ -520,16 +534,17 @@ export function makeSwapterPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
    * creates exactly one order and returns the authoritative amounts.
    */
   const fetchProbeOrder = async (
-    request: EdgeSwapRequestPlugin
+    request: EdgeSwapRequestPlugin,
+    pairInfo: SwapterPairInfo
   ): Promise<SwapOrder> => {
-    const { fromAddress } = await fetchQuoteBase(request, false)
+    getSourceAmount(request, pairInfo, false)
 
     const spendInfo: EdgeSpendInfo = {
       tokenId: request.fromTokenId,
       spendTargets: [
         {
           nativeAmount: request.nativeAmount,
-          publicAddress: fromAddress
+          publicAddress: pairInfo.fromAddress
         }
       ],
       networkFeeOption: 'high',
@@ -556,16 +571,13 @@ export function makeSwapterPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
 
   const fetchSwapQuoteInner = async (
     request: EdgeSwapRequestPlugin,
+    pairInfo: SwapterPairInfo,
     swapType: SwapterSwapType,
     logCreateError: boolean = true
   ): Promise<SwapOrder> => {
     const { fromWallet, toWallet } = request
-    const {
-      swapterCodes,
-      sourceAmount,
-      fromAddress,
-      toAddress
-    } = await fetchQuoteBase(request, true)
+    const { swapterCodes, fromAddress, toAddress } = pairInfo
+    const sourceAmount = getSourceAmount(request, pairInfo, true)
 
     const response = await fetchCors(apiBaseUrl + CREATE_PATH, {
       headers,
@@ -714,7 +726,12 @@ export function makeSwapterPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         swapInfo
       )
 
-      const newRequest = await getMaxSwappable(fetchProbeOrder, request)
+      const pairInfo = await fetchPairInfo(request)
+      const newRequest = await getMaxSwappable(
+        fetchProbeOrder,
+        request,
+        pairInfo
+      )
 
       // Prefer a fixed-rate order, falling back to a floating quote, the
       // convention the other central plugins follow (see changenow). Selecting
@@ -724,7 +741,12 @@ export function makeSwapterPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       // to fail for those and its create error is not logged.
       let swapOrder: SwapOrder
       try {
-        swapOrder = await fetchSwapQuoteInner(newRequest, 'fix', false)
+        swapOrder = await fetchSwapQuoteInner(
+          newRequest,
+          pairInfo,
+          'fix',
+          false
+        )
       } catch (error: unknown) {
         // Only fall back to a floating quote when Swapter REJECTED the fixed
         // create (no order was made). Any other error (an order was created, or
@@ -732,7 +754,7 @@ export function makeSwapterPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         // unchanged, so it is never masked and no second order is created.
         if (!(error instanceof SwapterCreateRejected)) throw error
         try {
-          swapOrder = await fetchSwapQuoteInner(newRequest, 'float')
+          swapOrder = await fetchSwapQuoteInner(newRequest, pairInfo, 'float')
         } catch (floatError: unknown) {
           // If the float create was ALSO cleanly rejected (no order), surface
           // the fixed-rate error so limit/currency errors keep their ranking in
