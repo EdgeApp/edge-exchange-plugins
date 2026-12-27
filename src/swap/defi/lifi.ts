@@ -11,6 +11,7 @@ import {
 import {
   EdgeCorePluginOptions,
   EdgeCurrencyConfig,
+  EdgeCurrencyInfo,
   EdgeCurrencyWallet,
   EdgeSpendInfo,
   EdgeSwapInfo,
@@ -234,6 +235,19 @@ export const INVALID_TOKEN_IDS: InvalidTokenIds = {
 // Network names that don't match parent network currency code
 // See https://docs.li.fi/list-chains-bridges-dexs#chains
 const MAINNET_CODE_TRANSCRIPTION: StringMap = mapToStringMap(lifiMapping)
+
+/**
+ * Names a chain to LI.FI, or returns undefined for one Edge does not trade
+ * there. LI.FI takes its own key for a chain or the numeric chain id, which
+ * only EVM chains have in Edge.
+ */
+const getLifiChain = (
+  currencyInfo: EdgeCurrencyInfo
+): string | number | undefined => {
+  const key = MAINNET_CODE_TRANSCRIPTION[currencyInfo.pluginId]
+  if (key == null) return
+  return currencyInfo.evmChainId ?? key
+}
 
 const asExchangeInfo = asObject({
   swap: asObject({
@@ -641,12 +655,9 @@ export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     const fromAddress = await getAddress(fromWallet)
     const toAddress = await getAddress(toWallet)
 
-    const fromMainnetCode =
-      MAINNET_CODE_TRANSCRIPTION[fromWallet.currencyInfo.pluginId]
-    const toMainnetCode =
-      MAINNET_CODE_TRANSCRIPTION[toWallet.currencyInfo.pluginId]
-
-    if (fromMainnetCode == null || toMainnetCode == null) {
+    const fromChain = getLifiChain(fromWallet.currencyInfo)
+    const toChain = getLifiChain(toWallet.currencyInfo)
+    if (fromChain == null || toChain == null) {
       throw new SwapCurrencyError(swapInfo, request)
     }
 
@@ -688,8 +699,8 @@ export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     const lifiFromAmount = toLifiAmount(nativeAmount, from)
 
     const queryParams = {
-      fromChain: fromMainnetCode,
-      toChain: toMainnetCode,
+      fromChain,
+      toChain,
       fromToken: from.address,
       toToken: to.address,
       fromAmount: lifiFromAmount,

@@ -17,6 +17,9 @@ import {
   makeLifiPlugin
 } from '../src/swap/defi/lifi'
 import {
+  ARB_USDC,
+  ARB_WETH,
+  arbitrum,
   base,
   BASE_USDC,
   BSC_USDT,
@@ -40,8 +43,6 @@ const { routes, quotes } = lifiRouteQuotes
 
 const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000'
 const BSC_ETH = '2170ed0880ac9a755fd29b2688956bd959f933f8'
-const ARB_WETH = '82af49447d8a07e3bd95bd0d56f35241523fbab1'
-const ARB_USDC = 'af88d065e77c8cc2239327c5edb3a432268e5831'
 const POL_WETH = '7ceb23fd6bc0add59e62ac25578270cff1b9f619'
 const SOL_USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
 
@@ -52,20 +53,15 @@ const bsc: WalletSpec = {
   pluginId: 'binancesmartchain',
   currencyCode: 'BNB',
   chainDisplayName: 'BNB Smart Chain',
+  evmChainId: 56,
   tokens: { [BSC_ETH]: ['ETH', 18], [BSC_USDT]: ['USDT', 18] },
-  hasTokenDetection: true
-}
-const arbitrum: WalletSpec = {
-  pluginId: 'arbitrum',
-  currencyCode: 'ETH',
-  chainDisplayName: 'Arbitrum One',
-  tokens: { [ARB_WETH]: ['WETH', 18], [ARB_USDC]: ['USDC', 6] },
   hasTokenDetection: true
 }
 const polygon: WalletSpec = {
   pluginId: 'polygon',
   currencyCode: 'POL',
   chainDisplayName: 'Polygon',
+  evmChainId: 137,
   tokens: { [POL_WETH]: ['WETH', 18] },
   hasTokenDetection: true
 }
@@ -548,6 +544,35 @@ describe('lifi fetchSwapQuote route check', function () {
   }
 
   const ETH_AMOUNT = '200000000000000000'
+
+  it('names EVM chains by id and others by LI.FI key', async function () {
+    const evm = makeHarness([], base, BASE_USDC, ethereum, ETH_UNI)
+    await expectSwapError(evm.fetchQuote('500000000'), 'Error')
+    assert.include(evm.quoteUrls[0], 'fromChain=8453&toChain=1&')
+
+    const sol = makeHarness([], base, BASE_USDC, solana, SOL_USDC)
+    await expectSwapError(sol.fetchQuote('500000000'), 'Error')
+    assert.include(sol.quoteUrls[0], 'fromChain=8453&toChain=sol&')
+  })
+
+  it('refuses an EVM chain Edge does not trade on LI.FI', async function () {
+    const pulsechain: WalletSpec = {
+      pluginId: 'pulsechain',
+      currencyCode: 'PLS',
+      chainDisplayName: 'PulseChain',
+      evmChainId: 369,
+      tokens: {}
+    }
+    const { quoteUrls, fetchQuote } = makeHarness(
+      [],
+      base,
+      BASE_USDC,
+      pulsechain,
+      null
+    )
+    await expectSwapError(fetchQuote('500000000'))
+    assert.lengthOf(quoteUrls, 0)
+  })
 
   it('notes the route and the fallback on the transaction', async function () {
     const { quoteUrls, fetchQuote, signed } = makeHarness(

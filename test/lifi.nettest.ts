@@ -24,6 +24,8 @@ import {
   SOLVER_BRIDGES
 } from '../src/swap/defi/lifi'
 import {
+  ARB_USDT,
+  arbitrum,
   base,
   BASE_USDC,
   BSC_USDT,
@@ -39,15 +41,6 @@ const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000'
 const ADDRESS = '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045'
 
 const ETH_USDT = 'dac17f958d2ee523a2206206994597c13d831ec7'
-const ARB_USDT = 'fd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9'
-
-const arbitrum: WalletSpec = {
-  pluginId: 'arbitrum',
-  currencyCode: 'ETH',
-  chainDisplayName: 'Arbitrum One',
-  tokens: { [ARB_USDT]: ['USDT', 6] },
-  hasTokenDetection: true
-}
 
 const fetchLiveQuote = async (params: {
   [key: string]: string
