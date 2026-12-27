@@ -397,7 +397,8 @@ export function makeBridgelessPlugin(
       orderId,
       orderUri: `${ORDER_URL}/check/${orderId}`,
       swapInfo,
-      isEstimate: false,
+      // The commission can change before the bridge settles the deposit
+      isEstimate: true,
       toAsset: {
         pluginId: request.toWallet.currencyInfo.pluginId,
         tokenId: request.toTokenId,

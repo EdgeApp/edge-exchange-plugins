@@ -251,4 +251,11 @@ describe('bridgeless quote', function () {
       )
     assert.exists(asMaybeSwapCurrencyError(error))
   })
+
+  it('is an estimate', async function () {
+    const quote = await makeBridgelessPlugin(
+      makePluginOpts([])
+    ).fetchSwapQuote(makeRequest(), undefined, { infoPayload: {} })
+    assert.isTrue(quote.isEstimate)
+  })
 })
