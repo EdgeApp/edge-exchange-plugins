@@ -61,6 +61,7 @@ import {
 } from '../defiUtils'
 
 export const EXPIRATION_MS = 1000 * 60
+const NODE_TIMEOUT_MS = 15000
 export const EXCHANGE_INFO_UPDATE_FREQ_MS = 60000
 export const EVM_SEND_GAS = '80000'
 export const EVM_TOKEN_SEND_GAS = '80000'
@@ -239,9 +240,7 @@ export const asInboundAddress = asObject({
   )
 })
 
-const asEntryName = asMaybe(
-  asObject({ asset: asOptional(asString), chain: asOptional(asString) })
-)
+const asEntryChain = asMaybe(asObject({ chain: asString }))
 
 /** Cleans each entry alone, so an unreadable one does not hide the others. */
 const cleanEntries = <T>(
@@ -254,8 +253,7 @@ const cleanEntries = <T>(
     try {
       entries.push(asEntry(raw))
     } catch (error: unknown) {
-      const { asset, chain } = asEntryName(raw) ?? {}
-      const name = asset ?? chain ?? 'unnamed'
+      const name = asEntryChain(raw)?.chain ?? 'unnamed'
       log.warn(`Skipped unreadable entry ${name}: ${String(error)}`)
     }
   }
@@ -270,6 +268,9 @@ export const asPool = asObject({
   // assetDepth: asString,
   // runeDepth: asString
 })
+
+/** A pool with only its name checked. `readPool` checks the rest. */
+const asPoolEntry = asObject({ asset: asString }).withRest
 
 export const asAssetSpread = asObject({
   sourcePluginId: asOptional(asString),
@@ -340,6 +341,7 @@ const MAX_MIN_AMOUNT_PROBES = 15
 type QuoteSwap = ReturnType<typeof asQuoteSwap>
 type AssetSpread = ReturnType<typeof asAssetSpread>
 type Pool = ReturnType<typeof asPool>
+type PoolEntry = ReturnType<typeof asPoolEntry>
 export type ExchangeInfo = ReturnType<typeof asExchangeInfo>
 interface CalcSwapParams {
   swapInfo: EdgeSwapInfo
@@ -560,29 +562,24 @@ export function makeThorchainBasedPlugin(
     const dustThresholds: Record<string, string> = {}
     const shieldedMemoUnifiedAddressByChain: Record<string, string> = {}
     try {
-      const inboundResponse = await fetchWaterfall(
+      const inboundJson = await fetchNodeJson(
         fetchCors,
         thornodeServersWithPath,
         'inbound_addresses',
         thornodesFetchOptions
       )
-      if (inboundResponse.ok) {
-        const inboundJson = await inboundResponse.json()
-        const entries = cleanEntries(inboundJson, asInboundAddress, log)
-        for (const inbound of entries) {
-          dustThresholds[inbound.chain] = inbound.dust_threshold
-          if (inbound.shielded_memo_config?.enabled === true) {
-            const ua = inbound.shielded_memo_config.unified_address
-            if (ua != null && ua !== '') {
-              shieldedMemoUnifiedAddressByChain[inbound.chain] = ua
-            }
+      for (const inbound of cleanEntries(inboundJson, asInboundAddress, log)) {
+        dustThresholds[inbound.chain] = inbound.dust_threshold
+        if (inbound.shielded_memo_config?.enabled === true) {
+          const ua = inbound.shielded_memo_config.unified_address
+          if (ua != null && ua !== '') {
+            shieldedMemoUnifiedAddressByChain[inbound.chain] = ua
           }
         }
-      } else {
-        log.warn(`Failed to fetch inbound_addresses: ${inboundResponse.status}`)
       }
-    } catch (e: any) {
-      log.warn('Error fetching inbound_addresses:', e?.message ?? e)
+    } catch (error: unknown) {
+      // Most swaps can go on without this:
+      log.warn('Error fetching inbound_addresses:', String(error))
     }
 
     /** The chain's dust threshold in the native units of its wallet. */
@@ -601,20 +598,16 @@ export function makeThorchainBasedPlugin(
     }
 
     // Get current pool
-    const poolResponse = await fetchWaterfall(
+    const poolJson = await fetchNodeJson(
       fetchCors,
       midgardServers,
       'v2/pools',
       thornodesFetchOptions
     )
-
-    if (!poolResponse.ok) {
-      const responseText = await poolResponse.text()
-      throw new Error(`Thorchain could not fetch pools: ${responseText}`)
+    const pools = cleanEntries(poolJson, asPoolEntry, log)
+    if (pools.length === 0) {
+      throw new Error(`${swapInfo.displayName} returned no pools`)
     }
-
-    const poolJson = await poolResponse.json()
-    const pools = asPools(poolJson)
 
     // Tokens without a contract, such as those on XRP Ledger, have no pool:
     const getTokenContracts = (): ReturnType<typeof getContractAddresses> => {
@@ -898,6 +891,12 @@ export function makeThorchainBasedPlugin(
 
       // Shielded memo recipient must be available from inbound_addresses
       const memoRecipient = shieldedMemoUnifiedAddressByChain[fromCurrencyCode]
+      if (dustThresholds[fromCurrencyCode] == null) {
+        // The entry is missing or unreadable, which says nothing about support:
+        throw new Error(
+          `${swapInfo.displayName} returned no ${fromCurrencyCode} vault`
+        )
+      }
       if (memoRecipient == null || memoRecipient === '') {
         throw new SwapCurrencyError(swapInfo, request)
       }
@@ -1106,17 +1105,26 @@ const createNativePool = (
   request: EdgeSwapRequestPlugin,
   swapInfo: EdgeSwapInfo,
   asset: string,
-  pools: Pool[]
+  pools: PoolEntry[]
 ): Pool => {
   const btcPool = pools.find(pool => pool.asset === 'BTC.BTC')
   if (btcPool == null) {
     throw new SwapCurrencyError(swapInfo, request)
   }
-  const { assetPrice, assetPriceUSD } = btcPool
+  const { assetPrice, assetPriceUSD } = readPool(btcPool)
   return {
     asset,
     assetPrice: '1',
     assetPriceUSD: div18(assetPriceUSD, assetPrice)
+  }
+}
+
+/** An unreadable pool is a server fault, not an unsupported asset. */
+const readPool = (pool: PoolEntry): Pool => {
+  try {
+    return asPool(pool)
+  } catch (error: unknown) {
+    throw new Error(`Unreadable pool ${pool.asset}: ${String(error)}`)
   }
 }
 
@@ -1127,7 +1135,7 @@ export const getPool = (
   tokenCode: string,
   /** Undefined for a chain's main asset. */
   contractAddress: string | undefined,
-  pools: Pool[]
+  pools: PoolEntry[]
 ): Pool => {
   const wantedAsset = `${mainnetCode}.${tokenCode}`
   const isUnsuffixed =
@@ -1140,7 +1148,7 @@ export const getPool = (
     if (poolContract == null) return isUnsuffixed
     return poolContract.toLowerCase() === contractAddress?.toLowerCase()
   })
-  if (pool != null) return pool
+  if (pool != null) return readPool(pool)
 
   // Only the provider's OWN base asset is missing a pool. Another protocol's
   // base asset is an ordinary bridged asset here, with a real pool: Maya lists
@@ -1561,17 +1569,12 @@ const askNode = async (
   thornodesFetchOptions: EdgeFetchOptions
 ): Promise<NodeReply> => {
   try {
-    const response = await fetchWaterfall(
+    const json = await fetchNodeJson(
       fetch,
       thornodes,
       `quote/swap?${makeQueryParams({ ...queryParams })}`,
       thornodesFetchOptions
     )
-    if (!response.ok) {
-      const responseText = await response.text()
-      return { errorText: `HTTP ${response.status}: ${responseText}` }
-    }
-    const json: unknown = await response.json()
     // Mayanode reports a failed quote as HTTP 200 with an `error` field,
     // while Thornode uses an HTTP error status:
     const errorText = asQuoteErrorBody(json)?.error
@@ -1579,6 +1582,29 @@ const askNode = async (
     return { quote: asQuoteSwap(json) }
   } catch (error: unknown) {
     return { errorText: String(error) }
+  }
+}
+
+/**
+ * Fetches and reads one reply. The timeout covers the body too, since a single
+ * server could otherwise keep the quote waiting forever.
+ */
+const fetchNodeJson = async (
+  fetch: EdgeFetchFunction,
+  servers: string[],
+  path: string,
+  options: EdgeFetchOptions
+): Promise<unknown> => {
+  const fetchJson = async (): Promise<unknown> => {
+    const response = await fetchWaterfall(fetch, servers, path, options)
+    if (response.ok) return await response.json()
+    throw new Error(`HTTP ${response.status}: ${await response.text()}`)
+  }
+  try {
+    return await promiseWithTimeout(fetchJson(), NODE_TIMEOUT_MS)
+  } catch (error: unknown) {
+    const [endpoint] = path.split('?')
+    throw new Error(`${endpoint} failed: ${String(error)}`)
   }
 }
 

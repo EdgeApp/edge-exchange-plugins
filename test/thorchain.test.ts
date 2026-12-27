@@ -1,13 +1,14 @@
 import { assert } from 'chai'
 import {
   EdgeCurrencyWallet,
+  EdgeFetchFunction,
   EdgeFetchResponse,
   EdgeLog,
   EdgeSpendInfo,
   EdgeSwapQuote,
   EdgeSwapRequest
 } from 'edge-core-js/types'
-import { describe, it } from 'mocha'
+import { after, before, describe, it } from 'mocha'
 
 import { makeMayaProtocolPlugin } from '../src/swap/defi/thorchain/mayaprotocol'
 import { makeThorchainPlugin } from '../src/swap/defi/thorchain/thorchain'
@@ -23,6 +24,7 @@ import {
   makeFakeResponse,
   makePluginOptions,
   makeRecordingFetch,
+  makeWarningLog,
   quoteOriginOf,
   runQuote
 } from './fakeEdgeServers'
@@ -808,4 +810,227 @@ describe('thorchain token swaps', function () {
       assert.equal(error?.name, 'SwapCurrencyError')
     })
   }
+})
+
+describe('thorchain outages', function () {
+  const makeRequest = (
+    fromWallet: EdgeCurrencyWallet,
+    toWallet: EdgeCurrencyWallet
+  ): EdgeSwapRequest => ({
+    fromWallet,
+    fromTokenId: null,
+    toWallet,
+    toTokenId: null,
+    nativeAmount: '100000000',
+    quoteFor: 'from'
+  })
+
+  /** Quotes with one reply for each path. A path with no reply gets a 404. */
+  const quoteWith = async (
+    request: EdgeSwapRequest,
+    replies: { [path: string]: EdgeFetchResponse | 'stall' },
+    makePlugin = makeThorchainPlugin
+  ): Promise<Error | undefined> => {
+    const fetch: EdgeFetchFunction = async uri => {
+      const path = Object.keys(replies).find(path => uri.includes(path))
+      const reply = path == null ? makeFakeResponse(404, {}) : replies[path]
+      return reply === 'stall' ? await new Promise(() => undefined) : reply
+    }
+    return await makePlugin(makePluginOptions(fetch, {}))
+      .fetchSwapQuote(request, undefined, { infoPayload: {} })
+      .then(
+        () => undefined,
+        (error: unknown) => error as Error
+      )
+  }
+
+  it('does not call an empty pool list an unsupported asset', async function () {
+    const error = await quoteWith(
+      makeRequest(makeAtomWallet(), makeRuneWallet()),
+      { '/v2/pools': makeFakeResponse(200, []) }
+    )
+    assert.equal(error?.message, 'Thorchain returned no pools')
+  })
+
+  it('keeps the other pools when one entry is unreadable', async function () {
+    const { log, warnings } = makeWarningLog()
+    const error = await quoteWith(
+      makeRequest(makeAtomWallet(), makeRuneWallet()),
+      {
+        '/v2/pools': makeFakeResponse(200, [{ name: 'NEW.COIN' }, ...POOLS]),
+        '/quote/swap': makeNodeQuote('100000000')
+      },
+      opts => makeThorchainPlugin({ ...opts, log })
+    )
+    assert.isUndefined(error)
+    assert.isTrue(
+      warnings.some(text => text.startsWith('Skipped unreadable entry'))
+    )
+  })
+
+  it('does not call an unreadable pool an unsupported asset', async function () {
+    // The pool of the asset itself, and the one that prices RUNE:
+    for (const [asset, pools] of [
+      ['GAIA.ATOM', POOLS],
+      ['BTC.BTC', POOLS.filter(pool => pool.asset !== 'THOR.RUNE')]
+    ] as const) {
+      const error = await quoteWith(
+        makeRequest(makeAtomWallet(), makeRuneWallet()),
+        {
+          '/v2/pools': makeFakeResponse(
+            200,
+            pools.map(pool =>
+              pool.asset === asset ? { ...pool, assetPriceUSD: null } : pool
+            )
+          )
+        }
+      )
+      assert.match(
+        String(error),
+        new RegExp(`^Error: Unreadable pool ${asset}: .*assetPriceUSD`)
+      )
+    }
+  })
+
+  it('sends ZEC with the memo to the shielded address', async function () {
+    const spends: EdgeSpendInfo[] = []
+    const base = makeFakeWallet('zcash', 'ZEC', 't1test', '100000000')
+    const zcashWallet: EdgeCurrencyWallet = {
+      ...base,
+      async nativeToDenomination() {
+        return '1'
+      },
+      async makeSpend(spendInfo) {
+        spends.push(spendInfo)
+        return await base.makeSpend(spendInfo)
+      }
+    }
+    const error = await quoteWith(
+      makeRequest(
+        zcashWallet,
+        makeFakeWallet('bitcoin', 'BTC', 'bc1qtest', '100000000')
+      ),
+      {
+        '/v2/pools': makeFakeResponse(200, [
+          ...POOLS,
+          { asset: 'ZEC.ZEC', assetPrice: '1000', assetPriceUSD: '500' }
+        ]),
+        '/quote/swap': makeNodeQuote('100000', 't1testvault'),
+        '/inbound_addresses': makeFakeResponse(200, [
+          {
+            ...makeInbound('ZEC', '10000'),
+            shielded_memo_config: {
+              enabled: true,
+              uivk: 'uivktest',
+              unified_address: 'u1testmemo'
+            }
+          }
+        ])
+      },
+      makeMayaProtocolPlugin
+    )
+    assert.isUndefined(error)
+    assert.lengthOf(spends, 1)
+    assert.deepEqual(spends[0].spendTargets, [
+      { nativeAmount: '100000000', publicAddress: 't1testvault' }
+    ])
+    const zip321Uri = String(spends[0].otherParams?.zip321Uri)
+    const uri = new URLSearchParams(zip321Uri.replace('zcash:?', ''))
+    assert.equal(uri.get('address'), 't1testvault')
+    assert.equal(uri.get('amount'), '1')
+    assert.equal(uri.get('address.1'), 'u1testmemo')
+    assert.equal(uri.get('amount.1'), '0')
+    assert.equal(
+      Buffer.from(uri.get('memo.1') ?? '', 'base64').toString(),
+      QUOTE_MEMO
+    )
+  })
+
+  it('does not call missing vaults an unsupported ZEC swap', async function () {
+    const zcashWallet = makeFakeWallet('zcash', 'ZEC', 't1test', '100000000')
+    const bitcoinWallet = makeFakeWallet(
+      'bitcoin',
+      'BTC',
+      'bc1qtest',
+      '100000000'
+    )
+    const replies = {
+      '/v2/pools': makeFakeResponse(200, [
+        ...POOLS,
+        { asset: 'ZEC.ZEC', assetPrice: '1000', assetPriceUSD: '500' }
+      ]),
+      '/quote/swap': makeNodeQuote('100000', 't1testvault')
+    }
+    const request = makeRequest(zcashWallet, bitcoinWallet)
+
+    // A failed list, an empty one, and one with an unreadable ZEC entry:
+    for (const inboundReply of [
+      makeFakeResponse(503, {}),
+      makeFakeResponse(200, []),
+      makeFakeResponse(200, [{ chain: 'ZEC' }])
+    ]) {
+      const outage = await quoteWith(
+        request,
+        { ...replies, '/inbound_addresses': inboundReply },
+        makeMayaProtocolPlugin
+      )
+      assert.equal(outage?.message, 'Maya Protocol returned no ZEC vault')
+    }
+
+    // A vault list with no shielded address is a real lack of support:
+    const unsupported = await quoteWith(
+      request,
+      {
+        ...replies,
+        '/inbound_addresses': makeFakeResponse(200, [
+          makeInbound('ZEC', '10000')
+        ])
+      },
+      makeMayaProtocolPlugin
+    )
+    assert.equal(unsupported?.name, 'SwapCurrencyError')
+  })
+
+  describe('with a server that never answers', function () {
+    const realSetTimeout = globalThis.setTimeout
+    before(function () {
+      // Fire each timer at once, so the test need not wait it out:
+      globalThis.setTimeout = ((callback: () => void) =>
+        realSetTimeout(callback, 0)) as typeof setTimeout
+    })
+    after(function () {
+      globalThis.setTimeout = realSetTimeout
+    })
+
+    it('gives up on the pools', async function () {
+      const error = await quoteWith(
+        makeRequest(makeAtomWallet(), makeRuneWallet()),
+        { '/v2/pools': 'stall' }
+      )
+      assert.equal(error?.message, 'v2/pools failed: Error: PROMISE_TIMEOUT')
+    })
+
+    it('gives up on a body that never arrives', async function () {
+      const stalledBody: EdgeFetchResponse = {
+        ...makeFakeResponse(200, POOLS),
+        json: async () => await new Promise(() => undefined)
+      }
+      const error = await quoteWith(
+        makeRequest(makeAtomWallet(), makeRuneWallet()),
+        { '/v2/pools': stalledBody }
+      )
+      assert.equal(error?.message, 'v2/pools failed: Error: PROMISE_TIMEOUT')
+    })
+
+    it('gives up on the quote', async function () {
+      const error = await quoteWith(
+        makeRequest(makeAtomWallet(), makeRuneWallet()),
+        { '/v2/pools': makeFakeResponse(200, POOLS), '/quote/swap': 'stall' }
+      )
+      assert.match(
+        String(error),
+        /Could not get quote: .*quote\/swap failed: .*PROMISE_TIMEOUT/
+      )
+    })
+  })
 })
