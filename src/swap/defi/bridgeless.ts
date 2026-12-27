@@ -42,7 +42,12 @@ import {
   mapToRecord,
   SwapOrder
 } from '../../util/swapHelpers'
-import { convertRequest, getAddress } from '../../util/utils'
+import {
+  convertRequest,
+  getAddress,
+  promiseWithTimeout,
+  snooze
+} from '../../util/utils'
 import { EdgeSwapRequestPlugin, MakeTxParams } from '../types'
 import { createEvmApprovalEdgeTransactions } from './defiUtils'
 
@@ -208,11 +213,53 @@ const SOLANA_DEPOSIT_NATIVE_DISCRIMINATOR = '0d9e0ddf5fd51c06'
 // Bridgeless TON MsgDepositNative message opcode.
 const TON_DEPOSIT_NATIVE_OP = 0x5386a723
 
+// Tries for telling the autobot about a deposit
+const SUBMIT_ATTEMPTS = 3
+const SUBMIT_RETRY_MS = 500
+const SUBMIT_TIMEOUT_MS = 5000
+
+interface BridgelessDeposit {
+  chainId: string
+  txHash: string
+  txNonce: string
+}
+
 export function makeBridgelessPlugin(
   opts: EdgeCorePluginOptions
 ): EdgeSwapPlugin {
+  const { io, log } = opts
   // Referral id (uint16) applied to every deposit type. 0 means no referral.
   const referralId = asInitOptions(opts.initOptions ?? {}).referralId ?? 0
+
+  /**
+   * Tells the autobot about a deposit so it submits the withdrawal. The deposit
+   * is on chain by now, so a failure is logged and never fails the swap.
+   */
+  const submitDeposit = async (deposit: BridgelessDeposit): Promise<void> => {
+    for (let attempt = 1; attempt <= SUBMIT_ATTEMPTS; attempt++) {
+      if (attempt > 1) await snooze(SUBMIT_RETRY_MS)
+      try {
+        const response = await promiseWithTimeout(
+          io.fetch(`${AUTO_BOT_URL}/api/bridgeless`, {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(deposit)
+          }),
+          SUBMIT_TIMEOUT_MS
+        )
+        if (response.ok) return
+        throw new Error(`${response.status} ${await response.text()}`)
+      } catch (error: unknown) {
+        if (attempt < SUBMIT_ATTEMPTS) continue
+        log.warn(
+          `Bridgeless submitter failed ${attempt} times for ${deposit.txHash}:`,
+          String(error)
+        )
+      }
+    }
+  }
 
   const fetchSwapQuoteInner = async (
     request: EdgeSwapRequestPlugin
@@ -237,7 +284,7 @@ export function makeBridgelessPlugin(
     }
 
     const fromChainInfoRaw = await fetchBridgeless(
-      opts.io.fetch,
+      io.fetch,
       `/chains/${fromChainId}`
     )
     const bridgeAddress = asBridgeChain(fromChainInfoRaw).chain.bridge_address
@@ -261,6 +308,21 @@ export function makeBridgelessPlugin(
       }
     }
 
+    const isListingForToken = async (
+      wallet: EdgeCurrencyWallet,
+      tokenId: EdgeTokenId,
+      info: TokenInfo
+    ): Promise<boolean> => {
+      try {
+        return (await getTokenId(wallet, info.address)) === tokenId
+      } catch (error: unknown) {
+        // Some chains cannot look up every listed address, which does not hide
+        // the other listings
+        log(`Bridgeless token ${info.address} skipped:`, String(error))
+        return false
+      }
+    }
+
     let bridgelessToken: Token | undefined
     let pageKey: string | undefined
     let tokenCount = 0
@@ -268,7 +330,7 @@ export function makeBridgelessPlugin(
     let toTokenInfo: TokenInfo | undefined
     while (true) {
       const pageKeyStr = pageKey == null ? '' : `?pagination.key=${pageKey}`
-      const raw = await fetchBridgeless(opts.io.fetch, `/tokens${pageKeyStr}`)
+      const raw = await fetchBridgeless(io.fetch, `/tokens${pageKeyStr}`)
       const response = asBridgeTokens(raw)
       tokenCount += response.tokens.length
 
@@ -277,31 +339,23 @@ export function makeBridgelessPlugin(
         let fromTokenInfoForToken: TokenInfo | undefined
         let toTokenInfoForToken: TokenInfo | undefined
         for (const info of token.info) {
-          try {
-            if (fromTokenInfoForToken == null) {
-              const tokenId = await getTokenId(request.fromWallet, info.address)
-              if (
-                info.chain_id === fromChainId &&
-                tokenId === request.fromTokenId
-              ) {
-                fromTokenInfoForToken = info
-              }
-            }
-          } catch (e: unknown) {
-            // ignore tokens that fail validation
+          if (
+            fromTokenInfoForToken == null &&
+            info.chain_id === fromChainId &&
+            (await isListingForToken(
+              request.fromWallet,
+              request.fromTokenId,
+              info
+            ))
+          ) {
+            fromTokenInfoForToken = info
           }
-          try {
-            if (toTokenInfoForToken == null) {
-              const tokenId = await getTokenId(request.toWallet, info.address)
-              if (
-                info.chain_id === toChainId &&
-                tokenId === request.toTokenId
-              ) {
-                toTokenInfoForToken = info
-              }
-            }
-          } catch (e: unknown) {
-            // ignore tokens that fail validation
+          if (
+            toTokenInfoForToken == null &&
+            info.chain_id === toChainId &&
+            (await isListingForToken(request.toWallet, request.toTokenId, info))
+          ) {
+            toTokenInfoForToken = info
           }
         }
         if (fromTokenInfoForToken != null && toTokenInfoForToken != null) {
@@ -674,7 +728,7 @@ export function makeBridgelessPlugin(
 
       const swapPluginQuote = await makeSwapPluginQuote(swapOrder, log)
 
-      // We'll save the swap result to avoid broadcasting the same transaction multiple times in case the autobot fetch fails
+      // A repeated approve must not broadcast the transaction again
       let swapResult: EdgeSwapResult | undefined
       const out = {
         ...swapPluginQuote,
@@ -709,26 +763,22 @@ export function makeBridgelessPlugin(
 
             const [chainId, , txNonce] = savedAction.orderId.split('/')
 
-            const res = await opts.io.fetch(`${AUTO_BOT_URL}/api/bridgeless`, {
-              method: 'PUT',
-              headers: {
-                'Content-Type': 'application/json'
-              },
-              body: JSON.stringify({ chainId, txHash: txid, txNonce })
-            })
-            if (!res.ok) {
-              throw new Error('Failed to send txid to bridgeless submitter')
-            }
-
             // Persist the updated orderId/orderUri so post-login views see the 0x-prefixed txid:
-            await newRequest.fromWallet.saveTxAction({
-              txid: swapResult.transaction.txid,
-              tokenId: swapResult.transaction.tokenId ?? newRequest.fromTokenId,
-              assetAction: assetAction ?? {
-                assetActionType: 'swap'
-              },
-              savedAction
-            })
+            await newRequest.fromWallet
+              .saveTxAction({
+                txid: swapResult.transaction.txid,
+                tokenId:
+                  swapResult.transaction.tokenId ?? newRequest.fromTokenId,
+                assetAction: assetAction ?? {
+                  assetActionType: 'swap'
+                },
+                savedAction
+              })
+              .catch((error: unknown) => {
+                log.warn(`Bridgeless could not save ${txid}:`, String(error))
+              })
+
+            await submitDeposit({ chainId, txHash: txid, txNonce })
           }
           return swapResult
         }

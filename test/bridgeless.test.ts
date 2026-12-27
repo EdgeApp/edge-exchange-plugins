@@ -18,6 +18,7 @@ const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000'
 const ZANO_BTC =
   '040a180aca4194a158c17945dd115db42086f6f074c1f77838621a4927fffa91'
 const REP_TOKEN_ID = '1985365e9f78359a9b6ad760e32412f4a445e862'
+const BAD_ADDRESS = 'not-an-address'
 const BRIDGE_ADDRESS = '1E3TeJbW5iy6b2YLF427Za4HTaYQ3yFSUK'
 const ZANO_ADDRESS =
   'ZxD22fFMb1qGdbyGKxVcEh8CqTRCPPEmpAuFa18GfJygRUN9jVbfJrm1JDn8VYDgCPHfAC5YNSp286Yswm999xff1rCfTgsse'
@@ -29,11 +30,21 @@ interface FakeWalletOpts {
   pluginId: string
   currencyCode: string
   address: string
+  /** Makes saving the action fail */
+  saveError?: Error
+  savedActions?: EdgeTxActionSwap[]
   tokens?: { [tokenId: string]: string }
 }
 
 const makeFakeWallet = (opts: FakeWalletOpts): EdgeCurrencyWallet => {
-  const { address, currencyCode, pluginId, tokens = {} } = opts
+  const {
+    address,
+    currencyCode,
+    pluginId,
+    saveError,
+    savedActions = [],
+    tokens = {}
+  } = opts
   const currencyInfo = {
     pluginId,
     currencyCode,
@@ -57,7 +68,9 @@ const makeFakeWallet = (opts: FakeWalletOpts): EdgeCurrencyWallet => {
       currencyInfo,
       allTokens,
       async getTokenId(token: EdgeToken) {
-        return token.networkLocation?.contractAddress
+        const { contractAddress } = token.networkLocation ?? {}
+        if (contractAddress === BAD_ADDRESS) throw new Error('bad address')
+        return contractAddress
       }
     },
     async getAddresses() {
@@ -80,7 +93,10 @@ const makeFakeWallet = (opts: FakeWalletOpts): EdgeCurrencyWallet => {
       return tx
     },
     async saveTx(): Promise<void> {},
-    async saveTxAction(): Promise<void> {}
+    async saveTxAction(opts: { savedAction: EdgeTxActionSwap }) {
+      if (saveError != null) throw saveError
+      savedActions.push(opts.savedAction)
+    }
   } as unknown) as EdgeCurrencyWallet
 }
 
@@ -111,17 +127,47 @@ const listedTokens = [
   }
 ]
 
+interface FakeBridge {
+  /** What the submitter answers, in order, and 200 once they run out */
+  submitterReplies?: Array<number | 'offline' | 'stalled'>
+  logs?: string[]
+  tokens?: unknown[]
+  warnings?: string[]
+}
+
 const makePluginOpts = (
   submitterLog: unknown[],
-  tokens: unknown[] = listedTokens
-): EdgeCorePluginOptions =>
-  (({
+  fake: FakeBridge = {}
+): EdgeCorePluginOptions => {
+  const {
+    logs = [],
+    submitterReplies = [],
+    tokens = listedTokens,
+    warnings = []
+  } = fake
+  const replies = [...submitterReplies]
+  const addLog = (...args: unknown[]): void => {
+    logs.push(args.join(' '))
+  }
+  return ({
     initOptions: { referralId: 2 },
+    log: Object.assign(addLog, {
+      warn: (...args: unknown[]) => {
+        warnings.push(args.join(' '))
+      }
+    }),
     io: {
       fetch: async (uri: string, opts?: { body?: string }) => {
         if (uri.includes('/api/bridgeless')) {
           submitterLog.push(JSON.parse(opts?.body ?? '{}'))
-          return makeFakeResponse({})
+          const status = replies.shift() ?? 200
+          if (status === 'offline') throw new Error('connection refused')
+          if (status === 'stalled') return await new Promise(() => {})
+          return {
+            ok: status === 200,
+            status,
+            text: async () => 'submitter is down'
+          }
         }
         if (uri.includes('/chains/')) {
           return makeFakeResponse({
@@ -141,14 +187,20 @@ const makePluginOpts = (
         })
       }
     }
-  } as unknown) as EdgeCorePluginOptions)
+  } as unknown) as EdgeCorePluginOptions
+}
 
-const makeRequest = (): EdgeSwapRequest => {
+const makeRequest = (
+  savedActions: EdgeTxActionSwap[] = [],
+  saveError?: Error
+): EdgeSwapRequest => {
   return {
     fromWallet: makeFakeWallet({
       pluginId: 'bitcoin',
       currencyCode: 'BTC',
-      address: 'bc1qexample'
+      address: 'bc1qexample',
+      saveError,
+      savedActions
     }),
     toWallet: makeFakeWallet({
       pluginId: 'zano',
@@ -179,6 +231,64 @@ describe('bridgeless approve', function () {
       { chainId: '0', txHash: BROADCAST_TXID, txNonce: '0' }
     ])
   })
+
+  it('keeps a sent swap when the submitter is down', async function () {
+    this.timeout(5000)
+    const orderId = `0/0x${BROADCAST_TXID}/0`
+    const savedActions: EdgeTxActionSwap[] = []
+    const submitterLog: unknown[] = []
+    const warnings: string[] = []
+    const quote = await makeBridgelessPlugin(
+      makePluginOpts(submitterLog, {
+        submitterReplies: ['offline', 'offline', 503],
+        warnings
+      })
+    ).fetchSwapQuote(makeRequest(savedActions), undefined, { infoPayload: {} })
+
+    const result = await quote.approve()
+    assert.equal(result.orderId, orderId)
+    assert.equal(savedActions[0].orderId, orderId)
+    assert.lengthOf(submitterLog, 3)
+    assert.deepEqual(warnings, [
+      `Bridgeless submitter failed 3 times for ${BROADCAST_TXID}: Error: 503 submitter is down`
+    ])
+  })
+
+  it('does not wait for a submitter that never answers', async function () {
+    this.timeout(10000)
+    const submitterLog: unknown[] = []
+    const quote = await makeBridgelessPlugin(
+      makePluginOpts(submitterLog, { submitterReplies: ['stalled'] })
+    ).fetchSwapQuote(makeRequest(), undefined, { infoPayload: {} })
+    const result = await quote.approve()
+    assert.equal(result.orderId, `0/0x${BROADCAST_TXID}/0`)
+    assert.lengthOf(submitterLog, 2)
+  })
+
+  it('submits a sent swap when saving its action fails', async function () {
+    const submitterLog: unknown[] = []
+    const warnings: string[] = []
+    const quote = await makeBridgelessPlugin(
+      makePluginOpts(submitterLog, { warnings })
+    ).fetchSwapQuote(makeRequest([], new Error('disk full')), undefined, {
+      infoPayload: {}
+    })
+    const result = await quote.approve()
+    assert.equal(result.orderId, `0/0x${BROADCAST_TXID}/0`)
+    assert.lengthOf(submitterLog, 1)
+    assert.deepEqual(warnings, [
+      `Bridgeless could not save ${BROADCAST_TXID}: Error: disk full`
+    ])
+  })
+
+  it('tries the submitter again after a failure', async function () {
+    const submitterLog: unknown[] = []
+    const quote = await makeBridgelessPlugin(
+      makePluginOpts(submitterLog, { submitterReplies: [503] })
+    ).fetchSwapQuote(makeRequest(), undefined, { infoPayload: {} })
+    await quote.approve()
+    assert.lengthOf(submitterLog, 2)
+  })
 })
 
 describe('bridgeless quote', function () {
@@ -201,7 +311,7 @@ describe('bridgeless quote', function () {
   })
 
   it('does not blame the pair for an empty token list', async function () {
-    const error = await makeBridgelessPlugin(makePluginOpts([], []))
+    const error = await makeBridgelessPlugin(makePluginOpts([], { tokens: [] }))
       .fetchSwapQuote(makeRequest(), undefined, { infoPayload: {} })
       .then(
         () => undefined,
@@ -211,6 +321,24 @@ describe('bridgeless quote', function () {
       String(error),
       'Error: Bridgeless returned an empty token list'
     )
+  })
+
+  it('skips a listing with a bad address', async function () {
+    const logs: string[] = []
+    const warnings: string[] = []
+    const tokens = [
+      { id: '9', info: [tokenInfo(BAD_ADDRESS, '0')] },
+      ...listedTokens
+    ]
+    const quote = await makeBridgelessPlugin(
+      makePluginOpts([], { logs, tokens, warnings })
+    ).fetchSwapQuote(makeRequest(), undefined, { infoPayload: {} })
+    assert.equal(quote.pluginId, 'bridgeless')
+    assert.include(
+      logs,
+      'Bridgeless token not-an-address skipped: Error: bad address'
+    )
+    assert.deepEqual(warnings, [])
   })
 
   it('refuses a swap into the same asset', async function () {
@@ -242,7 +370,7 @@ describe('bridgeless quote', function () {
       fromTokenId: REP_TOKEN_ID
     }
     const error = await makeBridgelessPlugin(
-      makePluginOpts([], [listing])
+      makePluginOpts([], { tokens: [listing] })
     )
       .fetchSwapQuote(request, undefined, { infoPayload: {} })
       .then(
