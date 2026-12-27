@@ -9,6 +9,7 @@
 - fixed: (LI.FI) Quotes from Solana
 - fixed: (LI.FI) Report minimum and maximum swap amounts
 - fixed: (LetsExchange) Report the maximum amount when a swap is too large
+- fixed: Asset list outages no longer report swap pairs as unsupported
 
 ## 2.57.1 (2026-09-29)
 

@@ -38,7 +38,13 @@ const makeFakeWallet = (
     currencyConfig: {
       // `SwapCurrencyError` reads the pluginId through here.
       currencyInfo,
-      allTokens: {},
+      allTokens: {
+        [USDT0_CONTRACT]: {
+          currencyCode: 'USDT0',
+          denominations: [{ name: 'USDT0', multiplier: '1000000' }],
+          networkLocation: { contractAddress: USDT0_CONTRACT }
+        }
+      },
       async getTokenId(token: EdgeToken) {
         return String(token.networkLocation?.contractAddress).toLowerCase()
       }
@@ -105,6 +111,58 @@ describe('LetsExchange Hyperliquid codes', function () {
         assert.equal((error as Error).name, 'SwapCurrencyError')
       }
     )
+  })
+})
+
+// These cases run first, while the plugin module has no asset list cached.
+describe('LetsExchange asset list', function () {
+  const COINS = [
+    { code: 'ETH', networks: [{ code: 'ETH', contract_address: null }] },
+    {
+      code: 'USDT0',
+      networks: [{ code: 'HYPEEVM', contract_address: USDT0_CONTRACT }]
+    }
+  ]
+
+  /** Requests a token quote while the asset list replies with `coins`, or fails. */
+  const requestQuote = async (coins?: unknown): Promise<Error> => {
+    const plugin = makeLetsExchangePlugin(({
+      io: {
+        fetchCors: async (uri: string) =>
+          uri.endsWith('/v2/coins') && coins != null
+            ? { ok: true, status: 200, json: async () => coins }
+            : { ok: false, status: 503, text: async () => 'offline' }
+      },
+      initOptions: { apiKey: 'test-key' },
+      log: Object.assign(() => {}, { warn() {} })
+    } as unknown) as EdgeCorePluginOptions)
+    return await plugin
+      .fetchSwapQuote(makeRequest(USDT0_CONTRACT), undefined, {
+        infoPayload: {}
+      })
+      .then(
+        () => assert.fail('expected an error'),
+        (error: Error) => error
+      )
+  }
+
+  it('reports a list that never loaded as a provider error', async function () {
+    const error = await requestQuote()
+    assert.equal(error.name, 'Error')
+    assert.include(error.message, 'asset list is not available')
+  })
+
+  it('keeps using a stale list when the refresh fails', async function () {
+    await requestQuote(COINS)
+    const realNow = Date.now
+    Date.now = () => realNow() + 2 * 60 * 60 * 1000
+    try {
+      // The codes resolve, so the quote request itself is what fails:
+      const error = await requestQuote()
+      assert.include(error.message, 'error code 503')
+    } finally {
+      Date.now = realNow
+    }
   })
 })
 

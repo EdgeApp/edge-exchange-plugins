@@ -740,6 +740,10 @@ export const getChainAndTokenCodes = async (
   const toCodes = supportedAssetsMap.get(toPluginId)?.get(request.toTokenId)
 
   if (fromCodes == null || toCodes == null) {
+    // Without an asset list, a missing code says nothing about the pair:
+    if (chainCodeTickerMap.size === 0) {
+      throw new Error(`${swapInfo.displayName} asset list is not available`)
+    }
     throw new SwapCurrencyError(swapInfo, request)
   }
 
