@@ -2316,7 +2316,7 @@ describe('houdini offline behaviors', function () {
 
     expect(quote.pluginId).equals('houdini')
     expect(run.quoteUrls.length).equals(2)
-    expect(run.warnings.join(' ')).contains('rate limited')
+    expect(run.warnings).deep.equals([])
   })
 
   it('names the rate limit rather than the route once retries are spent', async function () {
@@ -2337,5 +2337,7 @@ describe('houdini offline behaviors', function () {
     expect(String(error)).does.not.contain('SwapCurrencyError')
     // Three retries on top of the first attempt, then it gives up:
     expect(run.quoteUrls.length).equals(4)
+    expect(run.warnings.length).equals(1)
+    expect(run.warnings[0]).contains('gave up after 4 attempts')
   })
 })

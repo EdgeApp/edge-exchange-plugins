@@ -368,6 +368,9 @@ const RATE_LIMIT_MAX_DELAY_MS = 30000
 const RATE_LIMIT_MESSAGE =
   'HoudiniSwap: rate limit exceeded, please try again shortly'
 
+/** The most characters of an unexpected response that reach the log. */
+const MAX_LOGGED_RESPONSE = 500
+
 // Attempts at `dex/confirmTx`, which runs after the transaction is out. The
 // wait grows by one base delay per attempt (1s, then 2s).
 const DEX_CONFIRM_MAX_ATTEMPTS = 3
@@ -552,8 +555,8 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
   const corsBypass = 'always' as const
 
   /**
-   * Run a cleaner over a response body, logging the payload when it does not
-   * fit. A cleaner failure is the one error whose message says nothing about
+   * Run a cleaner over a response body, logging the start of the payload when
+   * it does not fit. A cleaner failure is the one error whose message says nothing about
    * what actually arrived, and the payload is what a report needs to be
    * actionable. Prescribed by `src/swap/central/template.ts`.
    */
@@ -561,7 +564,10 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     try {
       return cleaner(raw)
     } catch (error: unknown) {
-      log.warn('Unexpected Houdini API response:', JSON.stringify(raw))
+      log.warn(
+        'Unexpected Houdini API response:',
+        String(JSON.stringify(raw)).slice(0, MAX_LOGGED_RESPONSE)
+      )
       throw error
     }
   }
@@ -594,6 +600,11 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       const text = await response.text()
       const rateLimit = asHoudiniRateLimitError(text)
       if (attempt >= RATE_LIMIT_MAX_RETRIES) {
+        log.warn(
+          `Houdini rate limited (${
+            rateLimit?.limit ?? '?'
+          }/window), gave up after ${attempt + 1} attempts`
+        )
         throw new Error(RATE_LIMIT_MESSAGE)
       }
 
@@ -604,11 +615,6 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         )
         throw new Error(RATE_LIMIT_MESSAGE)
       }
-      log.warn(
-        `Houdini rate limited (${
-          rateLimit?.limit ?? '?'
-        }/window), retrying in ${delayMs}ms`
-      )
       await snooze(delayMs)
     }
   }
