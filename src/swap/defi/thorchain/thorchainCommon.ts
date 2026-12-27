@@ -1,5 +1,5 @@
 import { base64urlnopad, utf8 } from '@scure/base'
-import { add, gt, lt, mul, round, sub } from 'biggystring'
+import { add, ceil, floor, gt, lt, max, mul, round, sub } from 'biggystring'
 import {
   asArray,
   asBoolean,
@@ -7,13 +7,16 @@ import {
   asNumber,
   asObject,
   asOptional,
-  asString
+  asString,
+  asUnknown,
+  Cleaner
 } from 'cleaners'
 import {
   EdgeCorePluginOptions,
   EdgeCurrencyWallet,
   EdgeFetchFunction,
   EdgeFetchOptions,
+  EdgeLog,
   EdgeMemo,
   EdgeSpendInfo,
   EdgeSwapInfo,
@@ -32,6 +35,7 @@ import { div18 } from '../../../util/biggystringplus'
 import { edgeServersOf, InfoCache } from '../../../util/edgeServers'
 import {
   checkInvalidTokenIds,
+  getContractAddresses,
   getMaxSwappable,
   InvalidTokenIds,
   isLikeKind,
@@ -57,6 +61,7 @@ import {
 } from '../defiUtils'
 
 export const EXPIRATION_MS = 1000 * 60
+const NODE_TIMEOUT_MS = 15000
 export const EXCHANGE_INFO_UPDATE_FREQ_MS = 60000
 export const EVM_SEND_GAS = '80000'
 export const EVM_TOKEN_SEND_GAS = '80000'
@@ -98,7 +103,6 @@ export const isProviderNativeDeposit = (
   PROVIDER_NATIVE_PLUGIN_ID[swapInfo.pluginId] ===
   fromWallet.currencyInfo.pluginId
 
-const NATIVE_IN_GWEI = '1000000000'
 const STREAMING_INTERVAL_DEFAULT = 10
 const STREAMING_QUANTITY_DEFAULT = 10
 const STREAMING_INTERVAL_NOSTREAM = 1
@@ -212,26 +216,6 @@ export const CHAIN_TYPE_MAP: { [cc: string]: ChainType } = {
   XRP: 'other'
 }
 
-/** Thorchain has weird heuristics for some currencies */
-const NATIVE_TO_THOR_MULTIPLIER: { [cc: string]: string } = {
-  ARB: NATIVE_IN_GWEI,
-  AVAX: NATIVE_IN_GWEI,
-  BASE: NATIVE_IN_GWEI,
-  BCH: '1',
-  BNB: '1',
-  BSC: NATIVE_IN_GWEI,
-  BTC: '1',
-  DASH: '1',
-  DOGE: '1',
-  ETC: NATIVE_IN_GWEI,
-  ETH: NATIVE_IN_GWEI,
-  FTM: NATIVE_IN_GWEI,
-  LTC: '1',
-  THOR: '1',
-  TRON: '1',
-  XRP: '0.01'
-}
-
 export const asInitOptions = asObject({
   appId: asOptional(asString, 'edge'),
   affiliateFeeBasis: asOptional(asString, AFFILIATE_FEE_BASIS_DEFAULT),
@@ -239,24 +223,42 @@ export const asInitOptions = asObject({
   thorname: asOptional(asString, 'ej')
 })
 
-export const asInboundAddresses = asArray(
-  asObject({
-    address: asString,
-    chain: asString,
-    outbound_fee: asString,
-    halted: asBoolean,
-    pub_key: asString,
-    router: asOptional(asString),
-    dust_threshold: asString,
-    shielded_memo_config: asOptional(
-      asObject({
-        enabled: asBoolean,
-        uivk: asString,
-        unified_address: asString
-      })
-    )
-  })
-)
+export const asInboundAddress = asObject({
+  address: asString,
+  chain: asString,
+  outbound_fee: asString,
+  halted: asBoolean,
+  pub_key: asString,
+  router: asOptional(asString),
+  dust_threshold: asString,
+  shielded_memo_config: asOptional(
+    asObject({
+      enabled: asBoolean,
+      uivk: asString,
+      unified_address: asString
+    })
+  )
+})
+
+const asEntryChain = asMaybe(asObject({ chain: asString }))
+
+/** Cleans each entry alone, so an unreadable one does not hide the others. */
+const cleanEntries = <T>(
+  json: unknown,
+  asEntry: Cleaner<T>,
+  log: EdgeLog
+): T[] => {
+  const entries: T[] = []
+  for (const raw of asArray(asUnknown)(json)) {
+    try {
+      entries.push(asEntry(raw))
+    } catch (error: unknown) {
+      const name = asEntryChain(raw)?.chain ?? 'unnamed'
+      log.warn(`Skipped unreadable entry ${name}: ${String(error)}`)
+    }
+  }
+  return entries
+}
 
 export const asPool = asObject({
   asset: asString,
@@ -266,6 +268,9 @@ export const asPool = asObject({
   // assetDepth: asString,
   // runeDepth: asString
 })
+
+/** A pool with only its name checked. `readPool` checks the rest. */
+const asPoolEntry = asObject({ asset: asString }).withRest
 
 export const asAssetSpread = asObject({
   sourcePluginId: asOptional(asString),
@@ -297,7 +302,7 @@ const asExchangeInfoMap = asObject({
   })
 })
 
-const asPools = asArray(asPool)
+export const asPools = asArray(asPool)
 
 const asQuoteSwap = asObject({
   expected_amount_out: asOptional(asString), // "61409897"
@@ -327,25 +332,20 @@ const asQuoteSwap = asObject({
 const asQuoteErrorBody = asMaybe(asObject({ error: asString }))
 
 /**
- * A too-small amount is retried at 10x to find the provider's minimum. This
- * bounds the retries for a pool that never quotes, and still reaches the
- * minimum from a 1 atomic unit request.
+ * A too-small amount is retried at 10x to see whether a larger one would
+ * quote. This bounds the retries for a pool that never quotes, and still
+ * reaches the minimum from a 1 atomic unit request.
  */
 const MAX_MIN_AMOUNT_PROBES = 15
 
 type QuoteSwap = ReturnType<typeof asQuoteSwap>
-interface QuoteError {
-  error: 'SwapMinError'
-  minThorAmount: string
-}
-
-type QuoteSwapFull = QuoteSwap | QuoteError
 type AssetSpread = ReturnType<typeof asAssetSpread>
 type Pool = ReturnType<typeof asPool>
+type PoolEntry = ReturnType<typeof asPoolEntry>
 export type ExchangeInfo = ReturnType<typeof asExchangeInfo>
 interface CalcSwapParams {
   swapInfo: EdgeSwapInfo
-  log: Function
+  log: EdgeLog
   fetch: EdgeFetchFunction
   thornodes: string[]
   thornodesFetchOptions: Record<string, string>
@@ -552,66 +552,79 @@ export function makeThorchainBasedPlugin(
           perAssetSpread: perAssetSpreadStreaming
         })
 
-    log.warn(`volatilitySpreadFinal: ${volatilitySpreadFinal.toString()}`)
-    log.warn(
+    log(`volatilitySpreadFinal: ${volatilitySpreadFinal.toString()}`)
+    log(
       `volatilitySpreadStreamingFinal: ${volatilitySpreadStreamingFinal.toString()}`
     )
 
     // Fetch `inbound_addresses` for dust thresholds and shielded memo config
+    // Node amounts, keyed by the node's chain code (GAIA, not ATOM):
     const dustThresholds: Record<string, string> = {}
     const shieldedMemoUnifiedAddressByChain: Record<string, string> = {}
     try {
-      const inboundResponse = await fetchWaterfall(
+      const inboundJson = await fetchNodeJson(
         fetchCors,
         thornodeServersWithPath,
         'inbound_addresses',
         thornodesFetchOptions
       )
-      if (inboundResponse.ok) {
-        const inboundJson = await inboundResponse.json()
-        const inboundAddresses = asInboundAddresses(inboundJson)
-        for (const inbound of inboundAddresses) {
-          const nativeToThorMultiplier =
-            NATIVE_TO_THOR_MULTIPLIER[inbound.chain] ?? '1'
-          dustThresholds[inbound.chain] = mul(
-            inbound.dust_threshold,
-            nativeToThorMultiplier
-          )
-          if (inbound.shielded_memo_config?.enabled === true) {
-            const ua = inbound.shielded_memo_config.unified_address
-            if (ua != null && ua !== '') {
-              shieldedMemoUnifiedAddressByChain[inbound.chain] = ua
-            }
+      for (const inbound of cleanEntries(inboundJson, asInboundAddress, log)) {
+        dustThresholds[inbound.chain] = inbound.dust_threshold
+        if (inbound.shielded_memo_config?.enabled === true) {
+          const ua = inbound.shielded_memo_config.unified_address
+          if (ua != null && ua !== '') {
+            shieldedMemoUnifiedAddressByChain[inbound.chain] = ua
           }
         }
-      } else {
-        log.warn(`Failed to fetch inbound_addresses: ${inboundResponse.status}`)
       }
-    } catch (e: any) {
-      log.warn('Error fetching inbound_addresses:', e?.message ?? e)
+    } catch (error: unknown) {
+      // Most swaps can go on without this:
+      log.warn('Error fetching inbound_addresses:', String(error))
+    }
+
+    /** The chain's dust threshold in the native units of its wallet. */
+    const getChainDust = (
+      chainCode: string,
+      wallet: EdgeCurrencyWallet
+    ): string | undefined => {
+      const dust = dustThresholds[chainCode]
+      if (dust == null) return
+      const nativeDust = denominationToNative(
+        wallet,
+        div18(dust, getNodeLimitUnits(swapInfo, wallet, null)),
+        null
+      )
+      return ceil(nativeDust, 0)
     }
 
     // Get current pool
-    const poolResponse = await fetchWaterfall(
+    const poolJson = await fetchNodeJson(
       fetchCors,
       midgardServers,
       'v2/pools',
       thornodesFetchOptions
     )
-
-    if (!poolResponse.ok) {
-      const responseText = await poolResponse.text()
-      throw new Error(`Thorchain could not fetch pools: ${responseText}`)
+    const pools = cleanEntries(poolJson, asPoolEntry, log)
+    if (pools.length === 0) {
+      throw new Error(`${swapInfo.displayName} returned no pools`)
     }
 
-    const poolJson = await poolResponse.json()
-    const pools = asPools(poolJson)
-
+    // Tokens without a contract, such as those on XRP Ledger, have no pool:
+    const getTokenContracts = (): ReturnType<typeof getContractAddresses> => {
+      try {
+        return getContractAddresses(request)
+      } catch (error: unknown) {
+        log(String(error))
+        throw new SwapCurrencyError(swapInfo, request)
+      }
+    }
+    const { fromContractAddress, toContractAddress } = getTokenContracts()
     const sourcePool = getPool(
       request,
       swapInfo,
       fromMainnetCode,
       fromCurrencyCode,
+      fromContractAddress,
       pools
     )
     const [
@@ -629,6 +642,7 @@ export function makeThorchainBasedPlugin(
       swapInfo,
       toMainnetCode,
       toCurrencyCode,
+      toContractAddress,
       pools
     )
 
@@ -636,7 +650,7 @@ export function makeThorchainBasedPlugin(
     if (quoteFor === 'from' || quoteFor === 'max') {
       // Enforce dust threshold when sending native mainnet coins.
       if (fromTokenId == null) {
-        const chainDust = dustThresholds[fromCurrencyCode]
+        const chainDust = getChainDust(fromMainnetCode, fromWallet)
         if (chainDust != null && lt(nativeAmount, chainDust)) {
           log(
             `From ${fromCurrencyCode} below dust threshold (${nativeAmount} < ${chainDust})`
@@ -674,7 +688,7 @@ export function makeThorchainBasedPlugin(
       // Check dust thresholds once more to account for the quote that includes
       // whatever slippage. We don't know what the limit should be in this case.
       if (toTokenId == null) {
-        const chainDust = dustThresholds[toCurrencyCode]
+        const chainDust = getChainDust(toMainnetCode, toWallet)
         if (chainDust != null && lt(calcResponse.toNativeAmount, chainDust)) {
           log(
             `Calculated quote to ${toCurrencyCode} below dust threshold (${calcResponse.toNativeAmount} < ${chainDust})`
@@ -685,7 +699,7 @@ export function makeThorchainBasedPlugin(
     } else {
       // Enforce dust threshold when receiving native mainnet coins.
       if (toTokenId == null) {
-        const chainDust = dustThresholds[toCurrencyCode]
+        const chainDust = getChainDust(toMainnetCode, toWallet)
         if (chainDust != null && lt(nativeAmount, chainDust)) {
           log(
             `To ${toCurrencyCode} below dust threshold (${nativeAmount} < ${chainDust})`
@@ -723,7 +737,7 @@ export function makeThorchainBasedPlugin(
       // Check dust thresholds once more to account for the quote that includes
       // whatever slippage. We don't know what the limit should be in this case.
       if (fromTokenId == null) {
-        const chainDust = dustThresholds[fromCurrencyCode]
+        const chainDust = getChainDust(fromMainnetCode, fromWallet)
         if (chainDust != null && lt(calcResponse.fromNativeAmount, chainDust)) {
           log(
             `Calculated quote from ${fromCurrencyCode} below dust threshold (${calcResponse.fromNativeAmount} < ${chainDust})`
@@ -877,6 +891,12 @@ export function makeThorchainBasedPlugin(
 
       // Shielded memo recipient must be available from inbound_addresses
       const memoRecipient = shieldedMemoUnifiedAddressByChain[fromCurrencyCode]
+      if (dustThresholds[fromCurrencyCode] == null) {
+        // The entry is missing or unreadable, which says nothing about support:
+        throw new Error(
+          `${swapInfo.displayName} returned no ${fromCurrencyCode} vault`
+        )
+      }
       if (memoRecipient == null || memoRecipient === '') {
         throw new SwapCurrencyError(swapInfo, request)
       }
@@ -1074,6 +1094,9 @@ const PROVIDER_BASE_ASSET: { [swapPluginId: string]: string } = {
   mayaprotocol: 'MAYA.CACAO'
 }
 
+/** These chains' own tokens have pool names with no contract, like THOR.TCY. */
+const UNSUFFIXED_TOKEN_CHAINS = ['MAYA', 'THOR']
+
 /**
  * Create a fake pool for a provider's own base asset, which has no pool of its
  * own. Its price in itself is 1; the BTC pool supplies the USD price.
@@ -1082,17 +1105,26 @@ const createNativePool = (
   request: EdgeSwapRequestPlugin,
   swapInfo: EdgeSwapInfo,
   asset: string,
-  pools: Pool[]
+  pools: PoolEntry[]
 ): Pool => {
   const btcPool = pools.find(pool => pool.asset === 'BTC.BTC')
   if (btcPool == null) {
     throw new SwapCurrencyError(swapInfo, request)
   }
-  const { assetPrice, assetPriceUSD } = btcPool
+  const { assetPrice, assetPriceUSD } = readPool(btcPool)
   return {
     asset,
     assetPrice: '1',
     assetPriceUSD: div18(assetPriceUSD, assetPrice)
+  }
+}
+
+/** An unreadable pool is a server fault, not an unsupported asset. */
+const readPool = (pool: PoolEntry): Pool => {
+  try {
+    return asPool(pool)
+  } catch (error: unknown) {
+    throw new Error(`Unreadable pool ${pool.asset}: ${String(error)}`)
   }
 }
 
@@ -1101,15 +1133,22 @@ export const getPool = (
   swapInfo: EdgeSwapInfo,
   mainnetCode: string,
   tokenCode: string,
-  pools: Pool[]
+  /** Undefined for a chain's main asset. */
+  contractAddress: string | undefined,
+  pools: PoolEntry[]
 ): Pool => {
   const wantedAsset = `${mainnetCode}.${tokenCode}`
+  const isUnsuffixed =
+    contractAddress == null || UNSUFFIXED_TOKEN_CHAINS.includes(mainnetCode)
 
+  // A custom token can use any code, so the contract has to match too:
   const pool = pools.find(pool => {
-    const [asset] = pool.asset.split('-')
-    return asset === wantedAsset
+    const [asset, poolContract] = pool.asset.split('-')
+    if (asset !== wantedAsset) return false
+    if (poolContract == null) return isUnsuffixed
+    return poolContract.toLowerCase() === contractAddress?.toLowerCase()
   })
-  if (pool != null) return pool
+  if (pool != null) return readPool(pool)
 
   // Only the provider's OWN base asset is missing a pool. Another protocol's
   // base asset is an ordinary bridged asset here, with a real pool: Maya lists
@@ -1196,8 +1235,8 @@ const calcSwapFrom = async ({
     fetch,
     thornodes,
     thornodesFetchOptions,
-    fromWallet,
-    fromCurrencyCode
+    log,
+    'from'
   )
 
   const {
@@ -1236,7 +1275,8 @@ const calcSwapFrom = async ({
     toExchangeAmount,
     toTokenId
   )
-  const toNativeAmount = round(toNativeAmountFloat, 0)
+  // Never promise more than the node will pay:
+  const toNativeAmount = floor(toNativeAmountFloat, 0)
   log(`toNativeAmount: ${toNativeAmount}`)
 
   const memo = isEstimate
@@ -1340,8 +1380,8 @@ const calcSwapTo = async ({
     fetch,
     thornodes,
     thornodesFetchOptions,
-    fromWallet,
-    fromCurrencyCode
+    log,
+    'to'
   )
 
   const {
@@ -1425,130 +1465,146 @@ export const getBestQuote = async (
   fetch: EdgeFetchFunction,
   thornodes: string[],
   thornodesFetchOptions: EdgeFetchOptions,
-  fromWallet: EdgeCurrencyWallet,
-  fromCurrencyCode: string
+  log: EdgeLog,
+  direction: 'from' | 'to'
 ): Promise<QuoteSwap> => {
-  const quotes = await Promise.all(
-    params.map(
-      async p => await getQuote(p, fetch, thornodes, thornodesFetchOptions)
-    )
-  )
+  const ask = async (queryParams: QueryParams): Promise<NodeReply> =>
+    await askNode(queryParams, fetch, thornodes, thornodesFetchOptions)
 
   let bestQuote: QuoteSwap | undefined
-  let bestError: QuoteError | undefined
-  for (const quote of quotes) {
-    if (quote == null) continue
-    if ('memo' in quote) {
-      if (bestQuote == null) {
-        bestQuote = quote
-        continue
-      }
-      if (gt(getExpectedAmount(quote), getExpectedAmount(bestQuote))) {
-        bestQuote = quote
-      }
+  const errorTexts: string[] = []
+  let noPayoutParams: QueryParams | undefined
+  const replies = await Promise.all(params.map(ask))
+  for (const [i, reply] of replies.entries()) {
+    if (reply.quote == null) {
+      const { errorText } = reply
+      log(`Quote request ${i + 1} failed: ${errorText}`)
+      if (!errorTexts.includes(errorText)) errorTexts.push(errorText)
+      if (includesAny(errorText, NO_PAYOUT_ERRORS)) noPayoutParams = params[i]
       continue
     }
-
-    if ('error' in quote) {
-      if (bestError == null) {
-        bestError = quote
-        continue
-      }
-      if (quote.error === 'SwapMinError') {
-        if (quote.minThorAmount > bestError.minThorAmount) {
-          bestError = quote
-        }
-      }
+    if (
+      bestQuote == null ||
+      gt(getExpectedAmount(reply.quote), getExpectedAmount(bestQuote))
+    ) {
+      bestQuote = reply.quote
     }
   }
+  if (bestQuote != null) return bestQuote
 
-  if (bestQuote == null) {
-    if (bestError == null) {
-      throw new Error('Could not get quote')
-    } else {
-      // TODO: These amounts given by the API are not correct. The true minimum
-      // tends to be lower than reported.
-      // const minExchangeAmount = div18(bestError.minThorAmount, THOR_LIMIT_UNITS)
-      // const minNativeAmount = await fromWallet.denominationToNative(
-      //   minExchangeAmount,
-      //   fromCurrencyCode
-      // )
-      throw new SwapBelowLimitError(swapInfo, undefined, 'from')
-    }
+  // The minimum the nodes recommend tends to be higher than the true one, so
+  // these errors name no amount:
+  if (errorTexts.some(text => includesAny(text, FIXED_MINIMUM_ERRORS))) {
+    throw new SwapBelowLimitError(swapInfo, undefined, direction)
   }
-  return bestQuote
+  if (noPayoutParams != null) {
+    const probeError = await probeLargerAmounts(noPayoutParams, ask, log)
+    if (probeError == null) {
+      throw new SwapBelowLimitError(swapInfo, undefined, direction)
+    }
+    errorTexts.push(probeError)
+  }
+  throw new Error(`Could not get quote: ${errorTexts.join(', ')}`)
 }
 
 /**
- * getQuote must not throw!
+ * Only a pool that quotes a larger amount has a minimum. Returns undefined if
+ * this one does, or the reason it does not.
  */
-const getQuote = async (
+const probeLargerAmounts = async (
+  params: QueryParams,
+  ask: (params: QueryParams) => Promise<NodeReply>,
+  log: EdgeLog
+): Promise<string | undefined> => {
+  // Growing from 0 would never leave it:
+  let amount = max(String(params.amount), '1')
+  for (let i = 0; i < MAX_MIN_AMOUNT_PROBES; ++i) {
+    amount = mul(amount, '10')
+    const { errorText } = await ask({ ...params, amount })
+    if (errorText == null) return
+    if (isBelowMinimumError(errorText)) continue
+    if (errorText.includes('trading is halted')) return errorText
+
+    // This says nothing about the pool, so the first reply stands:
+    log.warn(`Quote probe ${i + 1} failed: ${errorText}`)
+    return
+  }
+  return `no quote after ${MAX_MIN_AMOUNT_PROBES} larger amounts`
+}
+
+/**
+ * The nodes' replies to an amount under a fixed minimum. Every THORNode quote
+ * error has the same code, so only the text tells them apart.
+ */
+const FIXED_MINIMUM_ERRORS = [
+  'amount less than dust threshold',
+  'amount less than min swap amount'
+]
+
+/**
+ * The nodes' replies to an amount that is too small to pay out. A pool that
+ * cannot swap any amount gives these too.
+ */
+const NO_PAYOUT_ERRORS = [
+  'not enough asset to pay for fees',
+  'swap too small',
+  'zero emit asset'
+]
+
+const includesAny = (errorText: string, texts: string[]): boolean =>
+  texts.some(text => errorText.includes(text))
+
+export const isBelowMinimumError = (errorText: string): boolean =>
+  includesAny(errorText, [...FIXED_MINIMUM_ERRORS, ...NO_PAYOUT_ERRORS])
+
+type NodeReply =
+  | { quote: QuoteSwap; errorText?: undefined }
+  | { quote?: undefined; errorText: string }
+
+/** Sends one quote request. A failure of any kind returns as `errorText`. */
+const askNode = async (
   queryParams: QueryParams,
   fetch: EdgeFetchFunction,
   thornodes: string[],
-  thornodesFetchOptions: EdgeFetchOptions,
-  minProbesLeft: number = MAX_MIN_AMOUNT_PROBES
-): Promise<QuoteSwapFull | undefined> => {
-  const params = makeQueryParams(queryParams)
-
+  thornodesFetchOptions: EdgeFetchOptions
+): Promise<NodeReply> => {
   try {
-    const response = await fetchWaterfall(
+    const json = await fetchNodeJson(
       fetch,
       thornodes,
-      `quote/swap?${params}`,
+      `quote/swap?${makeQueryParams({ ...queryParams })}`,
       thornodesFetchOptions
     )
-    let json: unknown
-    let errorText: string | undefined
-    try {
-      if (response.ok) {
-        json = await response.json()
-        // Mayanode reports a failed quote as HTTP 200 with an `error` field,
-        // while Thornode uses an HTTP error status:
-        errorText = asQuoteErrorBody(json)?.error
-      } else {
-        errorText = await response.text()
-      }
-      if (errorText != null) {
-        if (
-          errorText.includes('swap too small') ||
-          errorText.includes('not enough asset to pay for fees') ||
-          errorText.includes('zero emit asset')
-        ) {
-          if (minProbesLeft <= 0) return
-          // Get another quote just to retrieve the min amount.
-          const amount: string = mul(String(queryParams.amount), '10')
-          const newQueryParams = {
-            ...queryParams,
-            amount
-          }
-          const quoteSwap = await getQuote(
-            newQueryParams,
-            fetch,
-            thornodes,
-            thornodesFetchOptions,
-            minProbesLeft - 1
-          )
-          if (quoteSwap == null || 'error' in quoteSwap) return quoteSwap
+    // Mayanode reports a failed quote as HTTP 200 with an `error` field,
+    // while Thornode uses an HTTP error status:
+    const errorText = asQuoteErrorBody(json)?.error
+    if (errorText != null) return { errorText }
+    return { quote: asQuoteSwap(json) }
+  } catch (error: unknown) {
+    return { errorText: String(error) }
+  }
+}
 
-          const { recommended_min_amount_in: minThorAmount } = quoteSwap
-          return {
-            error: 'SwapMinError',
-            minThorAmount
-          }
-        }
-        console.error(errorText)
-        return
-      }
-    } catch (e) {
-      console.error(String(e))
-      return
-    }
-    console.log('cleaning')
-    const quote = asQuoteSwap(json)
-    return quote
-  } catch (e) {
-    console.error(`getQuote throw ${String(e)}`)
+/**
+ * Fetches and reads one reply. The timeout covers the body too, since a single
+ * server could otherwise keep the quote waiting forever.
+ */
+const fetchNodeJson = async (
+  fetch: EdgeFetchFunction,
+  servers: string[],
+  path: string,
+  options: EdgeFetchOptions
+): Promise<unknown> => {
+  const fetchJson = async (): Promise<unknown> => {
+    const response = await fetchWaterfall(fetch, servers, path, options)
+    if (response.ok) return await response.json()
+    throw new Error(`HTTP ${response.status}: ${await response.text()}`)
+  }
+  try {
+    return await promiseWithTimeout(fetchJson(), NODE_TIMEOUT_MS)
+  } catch (error: unknown) {
+    const [endpoint] = path.split('?')
+    throw new Error(`${endpoint} failed: ${String(error)}`)
   }
 }
 

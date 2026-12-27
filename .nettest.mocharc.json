@@ -1,0 +1,6 @@
+{
+  "exit": true,
+  "require": "sucrase/register",
+  "spec": "test/**/*.nettest.ts",
+  "timeout": 30000
+}

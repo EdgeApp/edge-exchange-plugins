@@ -7,6 +7,8 @@ import {
   EdgeTransaction
 } from 'edge-core-js/types'
 
+import { MakeTxParams } from '../src/swap/types'
+
 export const BTC_ADDRESS = 'bc1qtestrefundaddress0000000000000000000000'
 export const ETH_ADDRESS = '0x9A5c4A9F9E6f3fC7f8E1B8B0C9d5e6A7B8C9d0E1'
 
@@ -57,6 +59,23 @@ export const makeFakeWallet = (
       } as unknown) as EdgeTransaction
     }
   } as unknown) as EdgeCurrencyWallet
+}
+
+/** A RUNE wallet that keeps each deposit it is asked to make. */
+export const makeDepositingRuneWallet = (
+  address: string
+): { wallet: EdgeCurrencyWallet; deposits: MakeTxParams[] } => {
+  const deposits: MakeTxParams[] = []
+  const wallet: EdgeCurrencyWallet = {
+    ...makeFakeWallet('thorchainrune', 'RUNE', address, '100000000'),
+    otherMethods: {
+      async makeTx(params: MakeTxParams): Promise<EdgeTransaction> {
+        deposits.push(params)
+        return ({ networkFee: '0' } as unknown) as EdgeTransaction
+      }
+    }
+  }
+  return { wallet, deposits }
 }
 
 /**

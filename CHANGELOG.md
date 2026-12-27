@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- added: (Thorchain) ATOM swaps
+- fixed: (Thorchain/Maya) Below-minimum error for small swap amounts
+- fixed: (Thorchain/Maya) Dust limits for TRX, BNB and EVM mainnet coins
+- fixed: (Thorchain/Maya) Pool match for custom tokens that reuse a known currency code
+
 ## 2.65.0 (2026-12-26)
 
 - added: infoServers, ratesServers and ratesServersV3 init options, defaulting to Edge's production servers, for the plugins that read them
