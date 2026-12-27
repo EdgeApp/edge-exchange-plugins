@@ -17,6 +17,7 @@ const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000'
 // Zano's tokenId for Bridgeless-wrapped BTC
 const ZANO_BTC =
   '040a180aca4194a158c17945dd115db42086f6f074c1f77838621a4927fffa91'
+const REP_TOKEN_ID = '1985365e9f78359a9b6ad760e32412f4a445e862'
 const BRIDGE_ADDRESS = '1E3TeJbW5iy6b2YLF427Za4HTaYQ3yFSUK'
 const ZANO_ADDRESS =
   'ZxD22fFMb1qGdbyGKxVcEh8CqTRCPPEmpAuFa18GfJygRUN9jVbfJrm1JDn8VYDgCPHfAC5YNSp286Yswm999xff1rCfTgsse'
@@ -103,7 +104,17 @@ const makeFakeResponse = (body: unknown): unknown => ({
   text: async () => JSON.stringify(body)
 })
 
-const makePluginOpts = (submitterLog: unknown[]): EdgeCorePluginOptions =>
+const listedTokens = [
+  {
+    id: '1',
+    info: [tokenInfo(ZERO_ADDRESS, '0'), tokenInfo(ZANO_BTC, '2')]
+  }
+]
+
+const makePluginOpts = (
+  submitterLog: unknown[],
+  tokens: unknown[] = listedTokens
+): EdgeCorePluginOptions =>
   (({
     initOptions: { referralId: 2 },
     io: {
@@ -125,12 +136,7 @@ const makePluginOpts = (submitterLog: unknown[]): EdgeCorePluginOptions =>
           })
         }
         return makeFakeResponse({
-          tokens: [
-            {
-              id: '1',
-              info: [tokenInfo(ZERO_ADDRESS, '0'), tokenInfo(ZANO_BTC, '2')]
-            }
-          ],
+          tokens,
           pagination: { next_key: null, total: '1' }
         })
       }
@@ -194,12 +200,51 @@ describe('bridgeless quote', function () {
     assert.exists(asMaybeSwapCurrencyError(error))
   })
 
+  it('does not blame the pair for an empty token list', async function () {
+    const error = await makeBridgelessPlugin(makePluginOpts([], []))
+      .fetchSwapQuote(makeRequest(), undefined, { infoPayload: {} })
+      .then(
+        () => undefined,
+        (error: unknown) => error
+      )
+    assert.equal(
+      String(error),
+      'Error: Bridgeless returned an empty token list'
+    )
+  })
+
   it('refuses a swap into the same asset', async function () {
     const request = { ...makeRequest(), toWallet: makeRequest().fromWallet }
     const error = await makeBridgelessPlugin(makePluginOpts([]))
       .fetchSwapQuote({ ...request, toTokenId: null }, undefined, {
         infoPayload: {}
       })
+      .then(
+        () => undefined,
+        (error: unknown) => error
+      )
+    assert.exists(asMaybeSwapCurrencyError(error))
+  })
+
+  it('refuses a token that no provider may swap', async function () {
+    const listing = {
+      id: '2',
+      info: [tokenInfo(REP_TOKEN_ID, '1'), tokenInfo(ZANO_BTC, '2')]
+    }
+    const request = {
+      ...makeRequest(),
+      fromWallet: makeFakeWallet({
+        pluginId: 'ethereum',
+        currencyCode: 'ETH',
+        address: '0x1111111111111111111111111111111111111111',
+        tokens: { [REP_TOKEN_ID]: 'REP' }
+      }),
+      fromTokenId: REP_TOKEN_ID
+    }
+    const error = await makeBridgelessPlugin(
+      makePluginOpts([], [listing])
+    )
+      .fetchSwapQuote(request, undefined, { infoPayload: {} })
       .then(
         () => undefined,
         (error: unknown) => error

@@ -263,12 +263,14 @@ export function makeBridgelessPlugin(
 
     let bridgelessToken: Token | undefined
     let pageKey: string | undefined
+    let tokenCount = 0
     let fromTokenInfo: TokenInfo | undefined
     let toTokenInfo: TokenInfo | undefined
     while (true) {
       const pageKeyStr = pageKey == null ? '' : `?pagination.key=${pageKey}`
       const raw = await fetchBridgeless(opts.io.fetch, `/tokens${pageKeyStr}`)
       const response = asBridgeTokens(raw)
+      tokenCount += response.tokens.length
 
       // Find a token object where both from and to infos are present
       for (const token of response.tokens) {
@@ -314,6 +316,11 @@ export function makeBridgelessPlugin(
         break
       }
       pageKey = response.pagination.next_key
+    }
+    // The bridge always has tokens, so an empty list is a fault on its side and
+    // says nothing about this pair
+    if (tokenCount === 0) {
+      throw new Error('Bridgeless returned an empty token list')
     }
     if (
       bridgelessToken == null ||
