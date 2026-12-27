@@ -1078,7 +1078,7 @@ export function makeRangoPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         }
       }
       const swapOrder = await fetchSwapQuoteInner(newRequest)
-      const quote = await makeSwapPluginQuote(swapOrder)
+      const quote = await makeSwapPluginQuote(swapOrder, log)
       return quote
     }
   }

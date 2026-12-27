@@ -389,7 +389,7 @@ export function makeChangeHeroPlugin(
 
       const newRequest = await getMaxSwappable(getFixedQuote, request)
       const swapOrder = await getFixedQuote(newRequest)
-      return await makeSwapPluginQuote(swapOrder)
+      return await makeSwapPluginQuote(swapOrder, log)
     }
   }
 

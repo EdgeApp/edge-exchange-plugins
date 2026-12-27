@@ -328,7 +328,7 @@ export function makeSwapuzPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
           requestTop
         )
         const swapOrder = await fetchSwapQuoteInner(newRequest)
-        return await makeSwapPluginQuote(swapOrder)
+        return await makeSwapPluginQuote(swapOrder, opts.log)
       } else {
         // Exit early if trade isn't like kind assets
         if (!isLikeKind(fromCurrencyCode, toCurrencyCode)) {
@@ -365,7 +365,7 @@ export function makeSwapuzPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
             requestTop.toTokenId
           )
           if (gte(toExchangeAmount, requestToExchangeAmount)) {
-            return await makeSwapPluginQuote(swapOrder)
+            return await makeSwapPluginQuote(swapOrder, opts.log)
           } else {
             // Get the % difference between the FROM and TO amounts and increase the FROM amount
             // by that %

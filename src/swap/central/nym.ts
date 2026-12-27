@@ -469,7 +469,7 @@ export function makeNymPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       // create and abandon an extra order; the real order is created once below.
       const newRequest = await getMaxSwappable(fetchProbeOrder, request)
       const swapOrder = await fetchSwapQuoteInner(newRequest)
-      return await makeSwapPluginQuote(swapOrder)
+      return await makeSwapPluginQuote(swapOrder, log)
     }
   }
 

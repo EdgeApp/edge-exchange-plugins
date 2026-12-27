@@ -559,7 +559,7 @@ export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         }
       }
       const swapOrder = await fetchSwapQuoteInner(newRequest)
-      return await makeSwapPluginQuote(swapOrder)
+      return await makeSwapPluginQuote(swapOrder, log)
     }
   }
   return out

@@ -637,7 +637,7 @@ export function makeTemplatePlugin(
       // only then does the real quote below create an order.
       const newRequest = await getMaxSwappable(fetchProbeOrder, request)
       const swapOrder = await fetchSwapQuoteInner(newRequest)
-      return await makeSwapPluginQuote(swapOrder)
+      return await makeSwapPluginQuote(swapOrder, log)
     }
   }
 

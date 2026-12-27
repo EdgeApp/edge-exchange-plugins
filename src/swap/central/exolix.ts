@@ -365,7 +365,7 @@ export function makeExolixPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         userSettings
       )
       const fixedOrder = await getFixedQuote(newRequest, userSettings)
-      const fixedResult = await makeSwapPluginQuote(fixedOrder)
+      const fixedResult = await makeSwapPluginQuote(fixedOrder, log)
 
       // Limit exolix to $70k USD
       let currencyCode: string

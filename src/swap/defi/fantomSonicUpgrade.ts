@@ -169,7 +169,7 @@ export function makeFantomSonicUpgradePlugin(
 
       const newRequest = await getMaxSwappable(fetchSwapQuoteInner, request)
       const swapOrder = await fetchSwapQuoteInner(newRequest)
-      return await makeSwapPluginQuote(swapOrder)
+      return await makeSwapPluginQuote(swapOrder, opts.log)
     }
   }
 

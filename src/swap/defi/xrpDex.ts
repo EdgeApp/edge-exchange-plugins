@@ -288,7 +288,7 @@ export async function fetchSwapQuote(
     swapOrder = await fetchSwapQuoteInner(env, request)
     if (fromTokenId == null) {
       // We can swap all mainnet coins minus the expected fee
-      const quote = await makeSwapPluginQuote(swapOrder)
+      const quote = await makeSwapPluginQuote(swapOrder, env.log)
       const swapFee = quote.networkFee.nativeAmount
 
       request.nativeAmount = sub(maxSpendable, swapFee)
@@ -302,5 +302,5 @@ export async function fetchSwapQuote(
       })
     }
   }
-  return await makeSwapPluginQuote(swapOrder)
+  return await makeSwapPluginQuote(swapOrder, env.log)
 }

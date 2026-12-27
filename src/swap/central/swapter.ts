@@ -739,7 +739,7 @@ export function makeSwapterPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
           throw floatError
         }
       }
-      return await makeSwapPluginQuote(swapOrder)
+      return await makeSwapPluginQuote(swapOrder, log)
     }
   }
 

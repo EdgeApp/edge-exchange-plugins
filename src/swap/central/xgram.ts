@@ -80,7 +80,7 @@ const isTypedSwapError = (error: unknown): boolean =>
   error instanceof SwapPermissionError
 
 export function makeXgramPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
-  const { io } = opts
+  const { io, log } = opts
 
   const { fetchCors = io.fetch } = io
   const { apiKey } = asInitOptions(opts.initOptions)
@@ -374,7 +374,7 @@ export function makeXgramPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         opts
       )
       const swapOrder = await fetchSwapQuoteInner(newRequest, opts)
-      return await makeSwapPluginQuote(swapOrder)
+      return await makeSwapPluginQuote(swapOrder, log)
     }
   }
   return out

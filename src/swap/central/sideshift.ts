@@ -379,7 +379,7 @@ const createFetchSwapQuote = (
       affiliateId
     )
     const swapOrder = await fetchSwapQuoteInner(newRequest, api, affiliateId)
-    return await makeSwapPluginQuote(swapOrder)
+    return await makeSwapPluginQuote(swapOrder, log)
   }
 
 export function makeSideshiftPlugin(

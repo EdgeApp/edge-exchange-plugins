@@ -9,13 +9,16 @@ import {
 import { describe, it } from 'mocha'
 
 import { EdgeSwapRequestPlugin } from '../src/swap/types'
-import { makeSwapPluginQuote } from '../src/util/swapHelpers'
+import { makeSwapPluginQuote, SwapOrder } from '../src/util/swapHelpers'
 
 const BROADCAST_TXID = 'feedface'
 
 // Unlike the engines that update the transaction they are given, this one
 // returns a new object from each step:
-const makeCopyingWallet = (savedTxids: string[]): EdgeCurrencyWallet =>
+const makeCopyingWallet = (
+  savedTxids: string[],
+  failSaves: boolean
+): EdgeCurrencyWallet =>
   (({
     id: 'wallet',
     currencyInfo: { pluginId: 'ethereum', currencyCode: 'ETH' },
@@ -36,22 +39,34 @@ const makeCopyingWallet = (savedTxids: string[]): EdgeCurrencyWallet =>
     }),
     async saveTx(tx: EdgeTransaction): Promise<void> {
       savedTxids.push(tx.txid)
+      if (failSaves) throw new Error('disk full')
     },
     async saveTxAction(opts: { txid: string }): Promise<void> {
       savedTxids.push(opts.txid)
+      if (failSaves) throw new Error('disk full')
     }
   } as unknown) as EdgeCurrencyWallet)
 
 interface ApproveOpts {
+  failSaves?: boolean
   isDex: boolean
   orderId?: string
   savedTxids?: string[]
   tokenId?: EdgeTokenId
+  /** Warnings in the plugin's own log land here */
+  warnings?: string[]
 }
 
 const approveWith = async (opts: ApproveOpts): Promise<string | undefined> => {
-  const { isDex, orderId, savedTxids = [], tokenId = null } = opts
-  const wallet = makeCopyingWallet(savedTxids)
+  const {
+    failSaves = false,
+    isDex,
+    orderId,
+    savedTxids = [],
+    tokenId = null,
+    warnings = []
+  } = opts
+  const wallet = makeCopyingWallet(savedTxids, failSaves)
   const swapInfo: EdgeSwapInfo = {
     pluginId: 'fake',
     displayName: 'Fake',
@@ -59,7 +74,15 @@ const approveWith = async (opts: ApproveOpts): Promise<string | undefined> => {
     supportEmail: 'support@example.com'
   }
   const asset = { pluginId: 'ethereum', tokenId: null, nativeAmount: '1' }
-  const quote = await makeSwapPluginQuote({
+  const log = Object.assign(() => {}, {
+    breadcrumb: () => {},
+    crash: () => {},
+    error: () => {},
+    warn: (...args: unknown[]) => {
+      warnings.push(args.join(' '))
+    }
+  })
+  const order: SwapOrder = {
     fromNativeAmount: '1',
     request: ({
       fromWallet: wallet,
@@ -84,7 +107,8 @@ const approveWith = async (opts: ApproveOpts): Promise<string | undefined> => {
         payoutWalletId: 'wallet'
       }
     }
-  })
+  }
+  const quote = await makeSwapPluginQuote(order, log)
   return (await quote.approve()).orderId
 }
 
@@ -93,5 +117,21 @@ describe('makeSwapPluginQuote saved transaction', function () {
     const savedTxids: string[] = []
     await approveWith({ isDex: true, savedTxids, tokenId: 'usdc' })
     assert.deepEqual(savedTxids, [BROADCAST_TXID, BROADCAST_TXID])
+  })
+
+  it('reports a sent swap when saving it fails', async function () {
+    const savedTxids: string[] = []
+    const warnings: string[] = []
+    const orderId = await approveWith({
+      failSaves: true,
+      isDex: true,
+      savedTxids,
+      tokenId: 'usdc',
+      warnings
+    })
+    assert.equal(orderId, BROADCAST_TXID)
+    assert.lengthOf(savedTxids, 2)
+    assert.lengthOf(warnings, 2)
+    assert.equal(warnings[0], 'fake could not save feedface: Error: disk full')
   })
 })

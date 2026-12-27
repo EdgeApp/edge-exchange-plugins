@@ -1051,7 +1051,7 @@ export function makeThorchainBasedPlugin(
         swapOrder = await fetchSwapQuoteInner(newRequest, true)
       }
 
-      return await makeSwapPluginQuote(swapOrder)
+      return await makeSwapPluginQuote(swapOrder, log)
     }
   }
   return out

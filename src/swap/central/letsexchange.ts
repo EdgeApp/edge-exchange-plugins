@@ -425,7 +425,7 @@ export function makeLetsExchangePlugin(
         opts
       )
       const swapOrder = await fetchSwapQuoteInner(newRequest, opts)
-      return await makeSwapPluginQuote(swapOrder)
+      return await makeSwapPluginQuote(swapOrder, log)
     }
   }
 

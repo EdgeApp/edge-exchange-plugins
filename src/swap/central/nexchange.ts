@@ -504,7 +504,7 @@ export function makeNexchangePlugin(
         userSettings
       )
       const swapOrder = await getFixedQuote(newRequest, userSettings)
-      return await makeSwapPluginQuote(swapOrder)
+      return await makeSwapPluginQuote(swapOrder, log)
     }
   }
 

@@ -672,7 +672,7 @@ export function makeBridgelessPlugin(
       const newRequest = await getMaxSwappable(fetchSwapQuoteInner, request)
       const swapOrder = await fetchSwapQuoteInner(newRequest)
 
-      const swapPluginQuote = await makeSwapPluginQuote(swapOrder)
+      const swapPluginQuote = await makeSwapPluginQuote(swapOrder, log)
 
       // We'll save the swap result to avoid broadcasting the same transaction multiple times in case the autobot fetch fails
       let swapResult: EdgeSwapResult | undefined

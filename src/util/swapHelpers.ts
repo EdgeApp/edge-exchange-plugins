@@ -3,6 +3,7 @@ import {
   EdgeAssetActionType,
   EdgeCurrencyInfo,
   EdgeCurrencyWallet,
+  EdgeLog,
   EdgeSpendInfo,
   EdgeSwapApproveOptions,
   EdgeSwapInfo,
@@ -61,7 +62,8 @@ export type SwapOrder = SwapOrderInner & {
 }
 
 export async function makeSwapPluginQuote(
-  order: SwapOrder
+  order: SwapOrder,
+  log: EdgeLog
 ): Promise<EdgeSwapQuote> {
   const {
     canBePartial,
@@ -189,7 +191,15 @@ export async function makeSwapPluginQuote(
         quoteId = tx.txid
       }
 
-      await fromWallet.saveTx(broadcastedTransaction)
+      // The swap is on its way, so a failed save must not look like a failed
+      // swap
+      const logSaveError = (error: unknown): void => {
+        log.warn(
+          `${swapInfo.pluginId} could not save ${broadcastedTransaction.txid}:`,
+          String(error)
+        )
+      }
+      await fromWallet.saveTx(broadcastedTransaction).catch(logSaveError)
 
       // For token transactions that spend the parent gas currency, add
       // a fee action
@@ -213,12 +223,14 @@ export async function makeSwapPluginQuote(
           )
             ? 'swapNetworkFee'
             : 'transferNetworkFee'
-          await fromWallet.saveTxAction({
-            txid: broadcastedTransaction.txid,
-            tokenId: null,
-            assetAction: { assetActionType },
-            savedAction: broadcastedTransaction.savedAction
-          })
+          await fromWallet
+            .saveTxAction({
+              txid: broadcastedTransaction.txid,
+              tokenId: null,
+              assetAction: { assetActionType },
+              savedAction: broadcastedTransaction.savedAction
+            })
+            .catch(logSaveError)
         }
       }
 

@@ -299,7 +299,7 @@ export function makeVelodromePlugin(
         uid
       )
       const swapOrder = await fetchSwapQuoteInner(newRequest, uid)
-      return await makeSwapPluginQuote(swapOrder)
+      return await makeSwapPluginQuote(swapOrder, opts.log)
     }
   }
 

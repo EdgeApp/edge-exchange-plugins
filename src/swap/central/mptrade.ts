@@ -1016,7 +1016,7 @@ export function makeMpTradeBasedPlugin(
         slippageBps,
         isMaxRequest
       )
-      const quote = await makeSwapPluginQuote(swapOrder)
+      const quote = await makeSwapPluginQuote(swapOrder, log)
       const { action } = swapOrder
       if (!action.requiresRegisterTransaction) return quote
 
