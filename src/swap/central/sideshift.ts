@@ -2,6 +2,7 @@ import {
   asArray,
   asBoolean,
   asEither,
+  asJSON,
   asMaybe,
   asObject,
   asOptional,
@@ -40,7 +41,9 @@ import {
 import {
   convertRequest,
   denominationToNative,
+  describeReply,
   getAddress,
+  isServiceError,
   memoType,
   nativeToDenomination
 } from '../../util/utils'
@@ -60,6 +63,9 @@ export const swapInfo: EdgeSwapInfo = {
   supportEmail: 'help@sideshift.ai'
 }
 const ORDER_STATUS_URL = 'https://sideshift.ai/orders/'
+const COUNTRY_BLOCKED = /country-blocked/i
+// SideShift answers 500 for these too, though they are about the request:
+const REQUEST_REFUSED = /amount too (low|high)|invalid (coin|network)/i
 
 async function checkQuoteError(
   rate: Rate,
@@ -77,7 +83,7 @@ async function checkQuoteError(
     throw new SwapBelowLimitError(swapInfo, nativeMin)
   }
 
-  if (quoteErrorMessage === 'Amount too high') {
+  if (quoteErrorMessage.includes('Amount too high')) {
     const nativeMax = denominationToNative(
       fromWallet,
       rate.max,
@@ -87,15 +93,13 @@ async function checkQuoteError(
   }
 
   if (
-    /method/i.test(quoteErrorMessage) &&
-    /disabled/i.test(quoteErrorMessage)
+    (/method/i.test(quoteErrorMessage) &&
+      /disabled/i.test(quoteErrorMessage)) ||
+    REQUEST_REFUSED.test(quoteErrorMessage)
   ) {
     throw new SwapCurrencyError(swapInfo, request)
   }
 
-  if (/country-blocked/i.test(quoteErrorMessage)) {
-    throw new SwapPermissionError(swapInfo, 'geoRestriction')
-  }
   throw new Error(`SideShift.ai error ${quoteErrorMessage}`)
 }
 
@@ -131,11 +135,36 @@ const createSideshiftApi = (
           body: JSON.stringify(body)
         }))
 
+    const text = await reply.text()
+    const makeError = (detail: string): Error =>
+      new Error(
+        `SideShift.ai returned error code ${describeReply(
+          reply.status,
+          detail
+        )}`
+      )
+    let json: unknown
     try {
-      return await reply.json()
-    } catch (e) {
-      throw new Error(`SideShift.ai returned error code ${reply.status}`)
+      json = asJSON(asUnknown)(text)
+    } catch (error: unknown) {
+      throw makeError(text)
     }
+    const { code, message } = asMaybe(asError)(json)?.error ?? {}
+    if (message != null && COUNTRY_BLOCKED.test(message)) {
+      throw new SwapPermissionError(swapInfo, 'geoRestriction')
+    }
+    // A failed reply in any other shape says nothing the caller could read:
+    if (!reply.ok && message == null) throw makeError(text)
+    if (
+      message != null &&
+      isServiceError(reply.status) &&
+      // SideShift also answers 500 for a disabled coin:
+      code !== 'SHIFT_UNAVAILABLE' &&
+      !REQUEST_REFUSED.test(message)
+    ) {
+      throw makeError(message)
+    }
+    return json as R
   }
 
   return {
@@ -414,7 +443,9 @@ interface SideshiftApi {
   post: <R>(path: string, body: {}) => Promise<R>
 }
 
-const asError = asObject({ error: asObject({ message: asString }) })
+const asError = asObject({
+  error: asObject({ code: asOptional(asString), message: asString })
+})
 
 const asPermissions = asObject({
   createShift: asBoolean

@@ -1800,7 +1800,7 @@ describe('mptrade fetchSwapQuote success', function () {
     assert.include(warnLog[0], '0x99b16cbed2445ffdc34133e030cdda451bcdd73c')
     assert.include(warnLog[0], BROADCAST_TXID)
     assert.include(warnLog[0], 'after 5 attempts')
-    assert.include(warnLog[0], 'status 503 <html>503</html>')
+    assert.include(warnLog[0], 'status 503: <html>503</html>')
   })
 
   it('retries a transient registration failure until it lands', async function () {

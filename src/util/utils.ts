@@ -166,6 +166,17 @@ export const fetchRatesV3 = async (
   return await multiFetch(fetch, RATES_SERVERS_V3, path, options, timeout)
 }
 
+/**
+ * True if a status says nothing about the request itself: the server could not
+ * answer for now, or it turned the client away.
+ */
+export const isServiceError = (status: number): boolean =>
+  status >= 500 || [401, 403, 408, 429].includes(status)
+
+/** A failed reply's status and the start of its body, for an error message. */
+export const describeReply = (status: number, body: string): string =>
+  `${status}: ${body.slice(0, 200)}`
+
 export const prettyLogObject = (val: any): void =>
   console.log(JSON.stringify(val, null, 2))
 

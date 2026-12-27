@@ -44,6 +44,7 @@ import {
 } from '../../util/swapHelpers'
 import {
   convertRequest,
+  describeReply,
   getAddress,
   makeQueryParams,
   memoType,
@@ -718,7 +719,7 @@ export function makeMpTradeBasedPlugin(
         // JSON, and parsing first would bury the status in a parse error.
         if (!response.ok) {
           const text = await response.text()
-          failure = `status ${response.status} ${text.slice(0, 200)}`
+          failure = `status ${describeReply(response.status, text)}`
           continue
         }
         const json = await response.json()
@@ -796,7 +797,10 @@ export function makeMpTradeBasedPlugin(
         throwMpTradeError(swapInfo, error, request, endpoint, response.status)
       }
       throw new Error(
-        `MoonPay Trade ${endpoint} failed with status ${response.status}: ${text}`
+        `MoonPay Trade ${endpoint} failed with status ${describeReply(
+          response.status,
+          text
+        )}`
       )
     }
     const json = await response.json()

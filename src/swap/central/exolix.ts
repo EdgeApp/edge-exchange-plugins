@@ -39,6 +39,7 @@ import {
 import {
   convertRequest,
   denominationToNative,
+  describeReply,
   fetchRates,
   getAddress,
   memoType,
@@ -169,7 +170,7 @@ export function makeExolixPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       const response = await fetchRates(fetch, 'v2/exchangeRates', options)
       if (!response.ok) {
         const text = await response.text()
-        throw new Error(`status ${response.status} ${text.slice(0, 200)}`)
+        throw new Error(`status ${describeReply(response.status, text)}`)
       }
       const reply = await response.json()
       rates = asRatesResponse(reply)
@@ -246,7 +247,7 @@ export function makeExolixPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         }
         const text = await response.text()
         throw new Error(
-          `Exolix returned error code ${response.status}: ${text.slice(0, 200)}`
+          `Exolix returned error code ${describeReply(response.status, text)}`
         )
       }
 

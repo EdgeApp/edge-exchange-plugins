@@ -3,16 +3,22 @@ import {
   asArray,
   asDate,
   asEither,
+  asJSON,
   asMaybe,
   asNull,
   asNumber,
   asObject,
   asOptional,
   asString,
+  asUnknown,
   Cleaner
 } from 'cleaners'
 import {
+  asMaybeSwapAboveLimitError,
+  asMaybeSwapBelowLimitError,
+  asMaybeSwapCurrencyError,
   EdgeCorePluginOptions,
+  EdgeFetchResponse,
   EdgeMemo,
   EdgeSpendInfo,
   EdgeSwapInfo,
@@ -42,7 +48,9 @@ import {
 import {
   convertRequest,
   denominationToNative,
+  describeReply,
   getAddress,
+  isServiceError,
   memoType,
   nativeToDenomination
 } from '../../util/utils'
@@ -142,6 +150,38 @@ export function makeChangeNowPlugin(
     }
   }
 
+  /** Reads a reply's JSON, or throws the error its published code stands for. */
+  const readReply = async (
+    response: EdgeFetchResponse,
+    request: EdgeSwapRequestPlugin
+  ): Promise<unknown> => {
+    const text = await response.text()
+    const refusal = asMaybe(asJSON(asChangeNowError))(text)
+    if (response.ok && refusal == null) return asJSON(asUnknown)(text)
+
+    if (refusal != null && !isServiceError(response.status)) {
+      const { error: code, message = '' } = refusal
+      if (code === 'out_of_range' || code === 'deposit_too_small') {
+        // `out_of_range` covers both limits, and only its message tells which:
+        const SwapLimitError =
+          code === 'out_of_range' && /maxim|more/i.test(message)
+            ? SwapAboveLimitError
+            : SwapBelowLimitError
+        const direction = request.quoteFor === 'to' ? 'to' : 'from'
+        throw new SwapLimitError(swapInfo, undefined, direction)
+      }
+      if (
+        code === 'pair_is_inactive' ||
+        (code === 'not_valid_params' && /not supported/i.test(message))
+      ) {
+        throw new SwapCurrencyError(swapInfo, request)
+      }
+    }
+    throw new Error(
+      `ChangeNow returned error code ${describeReply(response.status, text)}`
+    )
+  }
+
   const fetchSwapQuoteInner = async (
     request: EdgeSwapRequestPlugin,
     opts: { promoCode?: string }
@@ -185,12 +225,9 @@ export function makeChangeNowPlugin(
         isSelling ? 'fromAmount' : 'toAmount'
       }=${largeDenomAmount}&type=${type}&${currencyString}`
       const exchangeAmountResponse = await fetchCors(uri + url, { headers })
-      const exchangeAmountResponseJson = await exchangeAmountResponse.json()
-
-      if (exchangeAmountResponseJson.error != null)
-        throw new SwapCurrencyError(swapInfo, request)
-
-      const { rateId, validUntil } = asExchange(exchangeAmountResponseJson)
+      const { rateId, validUntil } = asExchange(
+        await readReply(exchangeAmountResponse, request)
+      )
 
       // Create order
       const orderBody = {
@@ -213,15 +250,9 @@ export function makeChangeNowPlugin(
         body: JSON.stringify(orderBody),
         headers
       })
-      if (!orderResponse.ok) {
-        const text = await orderResponse.text()
-        throw new Error(
-          `ChangeNow call returned error code ${orderResponse.status}, ${text}`
-        )
-      }
-      const orderResponseJson = await orderResponse.json()
+      const order = asOrder(await readReply(orderResponse, request))
 
-      return { ...asOrder(orderResponseJson), validUntil }
+      return { ...order, validUntil }
     }
 
     async function swapSell(
@@ -238,12 +269,9 @@ export function makeChangeNowPlugin(
         uri + `exchange/range?flow=${flow}&${currencyString}`,
         { headers }
       )
-      const marketRangeResponseJson = await marketRangeResponse.json()
-
-      if (marketRangeResponseJson.error != null)
-        throw new SwapCurrencyError(swapInfo, request)
-
-      const { minAmount, maxAmount } = asMarketRange(marketRangeResponseJson)
+      const { minAmount, maxAmount } = asMarketRange(
+        await readReply(marketRangeResponse, request)
+      )
 
       if (lt(largeDenomAmount, minAmount.toString())) {
         const minNativeAmount = denominationToNative(
@@ -423,7 +451,19 @@ export function makeChangeNowPlugin(
         try {
           return await swapSell('standard')
         } catch (e2) {
-          // Should throw the fixed-rate error
+          const isUnsupported = asMaybeSwapCurrencyError(e2) != null
+          if (!isUnsupported && !isLimitError(e2)) {
+            log.warn('ChangeNow: standard quote failed', e2)
+          }
+          // Should throw the fixed-rate error, unless only the standard flow
+          // names a limit, or there is just no fixed rate for the pair:
+          if (
+            !isLimitError(e) &&
+            (isLimitError(e2) ||
+              (asMaybeSwapCurrencyError(e) != null && !isUnsupported))
+          ) {
+            throw e2
+          }
           throw e
         }
       }
@@ -476,6 +516,11 @@ export function asOptionalBlank<T>(
   }
 }
 
+const asChangeNowError = asObject({
+  error: asEither(asString, asObject(asUnknown)), // "pair_is_inactive"
+  message: asOptional(asString)
+})
+
 const asMarketRange = asObject({
   maxAmount: asMaybe(asNumber),
   minAmount: asNumber
@@ -514,3 +559,7 @@ const asChangeNowAssets = asArray(
     // "legacyTicker": "btc"
   })
 )
+
+const isLimitError = (error: unknown): boolean =>
+  asMaybeSwapAboveLimitError(error) != null ||
+  asMaybeSwapBelowLimitError(error) != null

@@ -46,6 +46,7 @@ import {
 } from '../../util/swapHelpers'
 import {
   convertRequest,
+  describeReply,
   fetchInfo,
   fetchWaterfall,
   getAddress,
@@ -475,7 +476,7 @@ export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     }
     if (isRelayRefusal(status, text)) {
       throw new Error(
-        `Lifi could not relay the swap: ${status}: ${text.slice(0, 200)}`
+        `Lifi could not relay the swap: ${describeReply(status, text)}`
       )
     }
     const taskId =
@@ -485,7 +486,7 @@ export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     if (taskId == null) {
       log.warn(
         `LI.FI: unusable relay answer for ${txid}, may have been sent`,
-        new Error(`HTTP ${status}: ${text.slice(0, 200)}`)
+        new Error(`HTTP ${describeReply(status, text)}`)
       )
     }
     return taskId
@@ -727,9 +728,10 @@ export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         throw new SwapCurrencyError(swapInfo, request)
       }
       throw new Error(
-        `Lifi could not fetch v1/quote: ${
-          quoteResponse.status
-        }: ${responseText.slice(0, 200)}`
+        `Lifi could not fetch v1/quote: ${describeReply(
+          quoteResponse.status,
+          responseText
+        )}`
       )
     }
 
