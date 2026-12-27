@@ -23,7 +23,6 @@ import {
   EdgeSwapQuote,
   EdgeSwapRequest,
   EdgeSwapResult,
-  EdgeToken,
   EdgeTokenId,
   EdgeTxActionSwap,
   SwapAboveLimitError,
@@ -35,6 +34,7 @@ import { ethers } from 'ethers'
 import { borshString, borshU64 } from '../../util/borsh'
 import {
   getMaxSwappable,
+  getTokenIdByAddress,
   makeSwapPluginQuote,
   SwapOrder
 } from '../../util/swapHelpers'
@@ -369,15 +369,7 @@ export function makeBridgelessPlugin(
       if (contractAddress === ZERO_ADDRESS) {
         return null
       } else {
-        const fakeToken: EdgeToken = {
-          currencyCode: 'FAKE',
-          denominations: [{ name: 'FAKE', multiplier: '1' }],
-          displayName: 'FAKE',
-          networkLocation: {
-            contractAddress
-          }
-        }
-        return await wallet.currencyConfig.getTokenId(fakeToken)
+        return await getTokenIdByAddress(wallet.currencyConfig, contractAddress)
       }
     }
 

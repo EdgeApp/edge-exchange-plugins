@@ -1,6 +1,7 @@
 import { add, div, mul, sub } from 'biggystring'
 import {
   EdgeAssetActionType,
+  EdgeCurrencyConfig,
   EdgeCurrencyInfo,
   EdgeCurrencyWallet,
   EdgeSpendInfo,
@@ -9,7 +10,6 @@ import {
   EdgeSwapQuote,
   EdgeSwapRequest,
   EdgeSwapResult,
-  EdgeToken,
   EdgeTokenId,
   EdgeTokenMap,
   EdgeTransaction,
@@ -590,6 +590,21 @@ export type EdgeIdSwapIdMap = Map<
   Map<EdgeTokenId, { chainCode: string; tokenCode: string }>
 >
 
+/**
+ * Asks the engine which tokenId a contract address has. Rejects when the
+ * chain refuses the address.
+ */
+export const getTokenIdByAddress = async (
+  currencyConfig: Pick<EdgeCurrencyConfig, 'getTokenId'>,
+  contractAddress: string
+): Promise<string> =>
+  await currencyConfig.getTokenId({
+    currencyCode: 'FAKE',
+    denominations: [{ name: 'FAKE', multiplier: '1' }],
+    displayName: 'FAKE',
+    networkLocation: { contractAddress }
+  })
+
 const createEdgeIdToSwapIdMap = async (
   wallet: EdgeCurrencyWallet,
   chainCode: string | null,
@@ -609,16 +624,11 @@ const createEdgeIdToSwapIdMap = async (
     ])
   for (const { tokenCode, contractAddress } of tickerSet) {
     if (contractAddress !== null) {
-      const fakeToken: EdgeToken = {
-        currencyCode: 'FAKE',
-        denominations: [{ name: 'FAKE', multiplier: '1' }],
-        displayName: 'FAKE',
-        networkLocation: {
-          contractAddress
-        }
-      }
       try {
-        const tokenId = await wallet.currencyConfig.getTokenId(fakeToken)
+        const tokenId = await getTokenIdByAddress(
+          wallet.currencyConfig,
+          contractAddress
+        )
         tokenIdMap.set(tokenId, { chainCode, tokenCode })
       } catch (e) {
         // ignore tokens that fail validation
