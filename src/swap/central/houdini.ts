@@ -301,6 +301,10 @@ const asHoudiniRateLimitError = asMaybe(
   )
 )
 
+/** The `quotes` codes for an amount outside every route's range. */
+const AMOUNT_TOO_LOW_CODE = 'AMOUNT_TOO_LOW'
+const AMOUNT_TOO_HIGH_CODE = 'QUOTE_OVER_LIMIT'
+
 // Backoff for a rate-limited call. Houdini is an aggregator whose per-pair
 // availability fluctuates, so a 429 must never be mistaken for a missing
 // route: the call is retried behind `retryAfter` and, once the retries are
@@ -794,13 +798,24 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         (reverseQuote ? '&amountType=receive&fixed=true' : '')
     )
     if (!quoteResponse.ok) {
-      // Surface the API's own human-readable message when it carries one
-      // (e.g. "Amount is too low, minimum is 25 USD") instead of raw JSON:
-      const { message } = readHoudiniFailure(
+      // Surface the API's own human-readable message when it carries one,
+      // instead of raw JSON:
+      const { code, message } = readHoudiniFailure(
         'quotes',
         quoteResponse.status,
         await quoteResponse.text()
       )
+      // Houdini names its bound in USD, which these errors cannot carry, so
+      // they go out without a number and the log keeps the message.
+      const limitSide = reverseQuote ? 'to' : 'from'
+      if (code === AMOUNT_TOO_LOW_CODE) {
+        log.warn(message)
+        throw new SwapBelowLimitError(swapInfo, undefined, limitSide)
+      }
+      if (code === AMOUNT_TOO_HIGH_CODE) {
+        log.warn(message)
+        throw new SwapAboveLimitError(swapInfo, undefined, limitSide)
+      }
       throw new Error(message)
     }
     const { quotes } = cleanResponse(

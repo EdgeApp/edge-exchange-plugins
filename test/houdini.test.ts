@@ -546,6 +546,8 @@ interface Script {
    * rate-limits once.
    */
   quoteStatuses?: number[]
+  /** An error body every `quotes` call answers with (status 422). */
+  quoteError?: unknown
   /**
    * Chains the provider lists tokens for but serves no native coin on. The
    * token list still answers 200 for them, it just holds nothing that matches,
@@ -632,6 +634,7 @@ const makeScriptedPlugin = (script: Script): ScriptedRun => {
   const {
     nativeAddress,
     quotes,
+    quoteError,
     quoteStatuses = [200],
     unservedChains = [],
     chainAliases = {},
@@ -731,6 +734,7 @@ const makeScriptedPlugin = (script: Script): ScriptedRun => {
           ...(retryAfter == null ? {} : { retryAfter })
         })
       }
+      if (quoteError != null) return reply(422, quoteError)
       return reply(200, { quotes })
     }
 
@@ -1289,6 +1293,43 @@ describe('houdini offline behaviors', function () {
     expect(Date.now() - start).is.lessThan(5000)
     // And it did not burn the remaining candidates on the same dead window:
     expect(run.orderBodies.length).equals(1)
+  })
+
+  it('maps an out-of-range quote rejection to a limit error', async function () {
+    // Bodies recorded from the live API, which names its bound in USD only.
+    const cases: Array<[unknown, string]> = [
+      [
+        {
+          code: 'AMOUNT_TOO_LOW',
+          fields: {},
+          message: 'Amount is too low, minimum is 10 USD'
+        },
+        'SwapBelowLimitError'
+      ],
+      [
+        {
+          code: 'QUOTE_OVER_LIMIT',
+          fields: {},
+          message: 'Unable to perform exchange, quote over 600000 USD'
+        },
+        'SwapAboveLimitError'
+      ]
+    ]
+    for (const [quoteError, name] of cases) {
+      for (const quoteFor of ['from', 'to'] as const) {
+        const run = makeScriptedPlugin({
+          nativeAddress: '',
+          quotes: [],
+          quoteError
+        })
+        const error = await quoteSonicToStellar(run, { quoteFor }).then(
+          () => undefined,
+          (error: unknown) => error as Error & { direction?: string }
+        )
+        expect(error?.name).equals(name)
+        expect(error?.direction).equals(quoteFor)
+      }
+    }
   })
 
   it('reads the field message out of a validation failure', async function () {
