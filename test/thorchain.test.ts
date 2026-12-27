@@ -8,8 +8,12 @@ import {
 } from 'edge-core-js/types'
 import { describe, it } from 'mocha'
 
+import { makeMayaProtocolPlugin } from '../src/swap/defi/thorchain/mayaprotocol'
 import { makeThorchainPlugin } from '../src/swap/defi/thorchain/thorchain'
-import { getVolatilitySpread } from '../src/swap/defi/thorchain/thorchainCommon'
+import {
+  asInboundAddress,
+  getVolatilitySpread
+} from '../src/swap/defi/thorchain/thorchainCommon'
 import { DEFAULT_INFO_SERVERS } from '../src/util/edgeServers'
 import {
   assertInfoCachedPerList,
@@ -239,9 +243,23 @@ const makeRuneWallet = (): EdgeCurrencyWallet =>
 
 /** 1 ATOM is worth 2.5 RUNE in these pools. */
 const POOLS = [
+  { asset: 'BASE.ETH', assetPrice: '2000', assetPriceUSD: '4000' },
   { asset: 'BTC.BTC', assetPrice: '50000', assetPriceUSD: '100000' },
-  { asset: 'GAIA.ATOM', assetPrice: '2.5', assetPriceUSD: '5' }
+  { asset: 'GAIA.ATOM', assetPrice: '2.5', assetPriceUSD: '5' },
+  { asset: 'THOR.RUNE', assetPrice: '1', assetPriceUSD: '2' },
+  { asset: 'TRON.TRX', assetPrice: '0.1', assetPriceUSD: '0.2' }
 ]
+
+type FakeInbound = Partial<ReturnType<typeof asInboundAddress>>
+
+const makeInbound = (chain: string, dustThreshold: string): FakeInbound => ({
+  address: 'vault',
+  chain,
+  outbound_fee: '0',
+  halted: false,
+  pub_key: 'thorpub1test',
+  dust_threshold: dustThreshold
+})
 
 const makeNodeQuote = (expectedAmountOut: string): EdgeFetchResponse =>
   makeFakeResponse(200, {
@@ -273,7 +291,8 @@ interface NodeQuoteResult {
 const quoteWithNode = async (
   request: EdgeSwapRequest,
   reply: (params: URLSearchParams) => EdgeFetchResponse,
-  inbounds: object[] = []
+  inbounds: object[] = [],
+  makePlugin = makeThorchainPlugin
 ): Promise<NodeQuoteResult> => {
   const asked: URLSearchParams[] = []
   const { fetch } = makeRecordingFetch(uri => {
@@ -287,14 +306,14 @@ const quoteWithNode = async (
       return reply(searchParams)
     }
   })
-  const plugin = makeThorchainPlugin(
+  const plugin = makePlugin(
     makePluginOptions(fetch, { appId: 'thorchain-node-test' })
   )
   return await plugin
     .fetchSwapQuote(request, undefined, { infoPayload: {} })
     .then(
       quote => ({ quote, asked }),
-      (error: Error) => ({ error, asked })
+      (error: unknown) => ({ error: error as Error, asked })
     )
 }
 
@@ -428,5 +447,187 @@ describe('thorchain ATOM swaps', function () {
 
     assert.equal(error?.message, 'Could not get quote')
     assert.lengthOf(spends, 0)
+  })
+})
+
+describe('thorchain dust thresholds', function () {
+  const makeTronWallet = (): EdgeCurrencyWallet =>
+    makeFakeWallet('tron', 'TRX', 'TTestAddress', '1000000')
+  const makeBitcoinWallet = (): EdgeCurrencyWallet =>
+    makeFakeWallet('bitcoin', 'BTC', 'bc1qtest', '100000000')
+  const makeBaseWallet = (): EdgeCurrencyWallet =>
+    makeFakeWallet('base', 'ETH', '0xtest', '1000000000000000000')
+
+  /** Fake thresholds. ETH differs from BASE to tell their lookups apart. */
+  const INBOUNDS = [
+    makeInbound('BASE', '1000'),
+    makeInbound('BTC', '1000'),
+    makeInbound('ETH', '5000'),
+    makeInbound('GAIA', '1000000'),
+    makeInbound('THOR', '2000000'),
+    makeInbound('TRON', '10000000')
+  ]
+
+  interface SourceCase {
+    name: string
+    fromWallet: EdgeCurrencyWallet
+    toWallet?: EdgeCurrencyWallet
+    makePlugin?: typeof makeThorchainPlugin
+    dust: string
+    underDust: string
+  }
+
+  const sourceCases: SourceCase[] = [
+    {
+      name: 'ATOM',
+      fromWallet: makeAtomWallet(),
+      dust: '10000',
+      underDust: '9999'
+    },
+    {
+      name: 'TRX',
+      fromWallet: makeTronWallet(),
+      dust: '100000',
+      underDust: '99999'
+    },
+    {
+      name: 'BTC',
+      fromWallet: makeBitcoinWallet(),
+      dust: '1000',
+      underDust: '999'
+    },
+    {
+      name: 'ETH on Base',
+      fromWallet: makeBaseWallet(),
+      dust: '10000000000000',
+      underDust: '9999999999999'
+    },
+    {
+      name: 'RUNE on Maya',
+      fromWallet: makeRuneWallet(),
+      toWallet: makeBitcoinWallet(),
+      makePlugin: makeMayaProtocolPlugin,
+      dust: '2000000',
+      underDust: '1999999'
+    }
+  ]
+
+  for (const {
+    name,
+    fromWallet,
+    toWallet = makeRuneWallet(),
+    makePlugin,
+    dust,
+    underDust
+  } of sourceCases) {
+    it(`applies the chain's threshold to a ${name} source`, async function () {
+      const quoteAmount = async (
+        nativeAmount: string
+      ): Promise<NodeQuoteResult> =>
+        await quoteWithNode(
+          {
+            fromWallet,
+            fromTokenId: null,
+            toWallet,
+            toTokenId: null,
+            nativeAmount,
+            quoteFor: 'from'
+          },
+          () => makeNodeQuote('100000000'),
+          INBOUNDS,
+          makePlugin
+        )
+
+      const under = await quoteAmount(underDust)
+      assert.equal(under.error?.name, 'SwapBelowLimitError')
+      assert.equal(under.error?.direction, 'from')
+      assert.lengthOf(under.asked, 0)
+
+      // At the threshold, the plugin goes on to ask the node:
+      const atDust = await quoteAmount(dust)
+      assert.isAbove(atDust.asked.length, 0, String(atDust.error))
+    })
+  }
+
+  it('keeps the other thresholds when one entry is unreadable', async function () {
+    const { error, asked } = await quoteWithNode(
+      {
+        fromWallet: makeAtomWallet(),
+        fromTokenId: null,
+        toWallet: makeRuneWallet(),
+        toTokenId: null,
+        nativeAmount: '9999',
+        quoteFor: 'from'
+      },
+      () => makeNodeQuote('100000000'),
+      [{ chain: 'NEW' }, ...INBOUNDS]
+    )
+    assert.equal(error?.name, 'SwapBelowLimitError')
+    assert.lengthOf(asked, 0)
+  })
+
+  /** Quotes RUNE to ATOM, where the node pays `atomOut` in 1e8 units. */
+  const quoteToAtom = async (
+    quoteFor: 'from' | 'to',
+    nativeAmount: string,
+    atomOut: string
+  ): Promise<NodeQuoteResult> =>
+    await quoteWithNode(
+      {
+        fromWallet: makeDepositingRuneWallet(RUNE_ADDRESS).wallet,
+        fromTokenId: null,
+        toWallet: makeAtomWallet(),
+        toTokenId: null,
+        nativeAmount,
+        quoteFor
+      },
+      () => makeNodeQuote(atomOut),
+      INBOUNDS
+    )
+
+  it('rejects a payout under the ATOM threshold', async function () {
+    const under = await quoteToAtom('from', '3000000', '999900')
+    assert.equal(under.error?.name, 'SwapBelowLimitError')
+    assert.equal(under.error?.direction, 'from')
+
+    const atDust = await quoteToAtom('from', '3000000', '1000000')
+    assert.isUndefined(atDust.error)
+    assert.equal(atDust.quote?.toNativeAmount, '10000')
+  })
+
+  it('rejects a receive amount under the ATOM threshold', async function () {
+    const under = await quoteToAtom('to', '9999', '999900')
+    assert.equal(under.error?.name, 'SwapBelowLimitError')
+    assert.equal(under.error?.direction, 'to')
+    assert.lengthOf(under.asked, 0)
+
+    const atDust = await quoteToAtom('to', '10000', '1000000')
+    assert.isUndefined(atDust.error)
+  })
+
+  it('rejects a receive amount that needs too little ATOM', async function () {
+    // 0.02 RUNE is worth 0.008 ATOM, before the node's fees raise it.
+    const quoteFromAtom = async (runeOut: string): Promise<NodeQuoteResult> =>
+      await quoteWithNode(
+        {
+          fromWallet: makeAtomWallet(),
+          fromTokenId: null,
+          toWallet: makeRuneWallet(),
+          toTokenId: null,
+          nativeAmount: '2000000',
+          quoteFor: 'to'
+        },
+        () => makeNodeQuote(runeOut),
+        // RUNE's own threshold would reject this first:
+        INBOUNDS.filter(({ chain }) => chain !== 'THOR')
+      )
+
+    const under = await quoteFromAtom('2000000')
+    assert.equal(under.error?.name, 'SwapBelowLimitError')
+    assert.equal(under.error?.direction, 'to')
+
+    const atDust = await quoteFromAtom('1600000')
+    assert.isUndefined(atDust.error)
+    assert.equal(atDust.quote?.fromNativeAmount, '10000')
   })
 })

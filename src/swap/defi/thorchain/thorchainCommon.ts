@@ -7,13 +7,16 @@ import {
   asNumber,
   asObject,
   asOptional,
-  asString
+  asString,
+  asUnknown,
+  Cleaner
 } from 'cleaners'
 import {
   EdgeCorePluginOptions,
   EdgeCurrencyWallet,
   EdgeFetchFunction,
   EdgeFetchOptions,
+  EdgeLog,
   EdgeMemo,
   EdgeSpendInfo,
   EdgeSwapInfo,
@@ -98,7 +101,6 @@ export const isProviderNativeDeposit = (
   PROVIDER_NATIVE_PLUGIN_ID[swapInfo.pluginId] ===
   fromWallet.currencyInfo.pluginId
 
-const NATIVE_IN_GWEI = '1000000000'
 const STREAMING_INTERVAL_DEFAULT = 10
 const STREAMING_QUANTITY_DEFAULT = 10
 const STREAMING_INTERVAL_NOSTREAM = 1
@@ -212,26 +214,6 @@ export const CHAIN_TYPE_MAP: { [cc: string]: ChainType } = {
   XRP: 'other'
 }
 
-/** Thorchain has weird heuristics for some currencies */
-const NATIVE_TO_THOR_MULTIPLIER: { [cc: string]: string } = {
-  ARB: NATIVE_IN_GWEI,
-  AVAX: NATIVE_IN_GWEI,
-  BASE: NATIVE_IN_GWEI,
-  BCH: '1',
-  BNB: '1',
-  BSC: NATIVE_IN_GWEI,
-  BTC: '1',
-  DASH: '1',
-  DOGE: '1',
-  ETC: NATIVE_IN_GWEI,
-  ETH: NATIVE_IN_GWEI,
-  FTM: NATIVE_IN_GWEI,
-  LTC: '1',
-  THOR: '1',
-  TRON: '1',
-  XRP: '0.01'
-}
-
 export const asInitOptions = asObject({
   appId: asOptional(asString, 'edge'),
   affiliateFeeBasis: asOptional(asString, AFFILIATE_FEE_BASIS_DEFAULT),
@@ -239,24 +221,45 @@ export const asInitOptions = asObject({
   thorname: asOptional(asString, 'ej')
 })
 
-export const asInboundAddresses = asArray(
-  asObject({
-    address: asString,
-    chain: asString,
-    outbound_fee: asString,
-    halted: asBoolean,
-    pub_key: asString,
-    router: asOptional(asString),
-    dust_threshold: asString,
-    shielded_memo_config: asOptional(
-      asObject({
-        enabled: asBoolean,
-        uivk: asString,
-        unified_address: asString
-      })
-    )
-  })
+export const asInboundAddress = asObject({
+  address: asString,
+  chain: asString,
+  outbound_fee: asString,
+  halted: asBoolean,
+  pub_key: asString,
+  router: asOptional(asString),
+  dust_threshold: asString,
+  shielded_memo_config: asOptional(
+    asObject({
+      enabled: asBoolean,
+      uivk: asString,
+      unified_address: asString
+    })
+  )
+})
+
+const asEntryName = asMaybe(
+  asObject({ asset: asOptional(asString), chain: asOptional(asString) })
 )
+
+/** Cleans each entry alone, so an unreadable one does not hide the others. */
+const cleanEntries = <T>(
+  json: unknown,
+  asEntry: Cleaner<T>,
+  log: EdgeLog
+): T[] => {
+  const entries: T[] = []
+  for (const raw of asArray(asUnknown)(json)) {
+    try {
+      entries.push(asEntry(raw))
+    } catch (error: unknown) {
+      const { asset, chain } = asEntryName(raw) ?? {}
+      const name = asset ?? chain ?? 'unnamed'
+      log.warn(`Skipped unreadable entry ${name}: ${String(error)}`)
+    }
+  }
+  return entries
+}
 
 export const asPool = asObject({
   asset: asString,
@@ -558,6 +561,7 @@ export function makeThorchainBasedPlugin(
     )
 
     // Fetch `inbound_addresses` for dust thresholds and shielded memo config
+    // Node amounts, keyed by the node's chain code (GAIA, not ATOM):
     const dustThresholds: Record<string, string> = {}
     const shieldedMemoUnifiedAddressByChain: Record<string, string> = {}
     try {
@@ -569,14 +573,9 @@ export function makeThorchainBasedPlugin(
       )
       if (inboundResponse.ok) {
         const inboundJson = await inboundResponse.json()
-        const inboundAddresses = asInboundAddresses(inboundJson)
-        for (const inbound of inboundAddresses) {
-          const nativeToThorMultiplier =
-            NATIVE_TO_THOR_MULTIPLIER[inbound.chain] ?? '1'
-          dustThresholds[inbound.chain] = mul(
-            inbound.dust_threshold,
-            nativeToThorMultiplier
-          )
+        const entries = cleanEntries(inboundJson, asInboundAddress, log)
+        for (const inbound of entries) {
+          dustThresholds[inbound.chain] = inbound.dust_threshold
           if (inbound.shielded_memo_config?.enabled === true) {
             const ua = inbound.shielded_memo_config.unified_address
             if (ua != null && ua !== '') {
@@ -589,6 +588,20 @@ export function makeThorchainBasedPlugin(
       }
     } catch (e: any) {
       log.warn('Error fetching inbound_addresses:', e?.message ?? e)
+    }
+
+    /** The chain's dust threshold in the native units of its wallet. */
+    const getChainDust = (
+      chainCode: string,
+      wallet: EdgeCurrencyWallet
+    ): string | undefined => {
+      const dust = dustThresholds[chainCode]
+      if (dust == null) return
+      return denominationToNative(
+        wallet,
+        div18(dust, getNodeLimitUnits(swapInfo, wallet, null)),
+        null
+      )
     }
 
     // Get current pool
@@ -636,7 +649,7 @@ export function makeThorchainBasedPlugin(
     if (quoteFor === 'from' || quoteFor === 'max') {
       // Enforce dust threshold when sending native mainnet coins.
       if (fromTokenId == null) {
-        const chainDust = dustThresholds[fromCurrencyCode]
+        const chainDust = getChainDust(fromMainnetCode, fromWallet)
         if (chainDust != null && lt(nativeAmount, chainDust)) {
           log(
             `From ${fromCurrencyCode} below dust threshold (${nativeAmount} < ${chainDust})`
@@ -674,7 +687,7 @@ export function makeThorchainBasedPlugin(
       // Check dust thresholds once more to account for the quote that includes
       // whatever slippage. We don't know what the limit should be in this case.
       if (toTokenId == null) {
-        const chainDust = dustThresholds[toCurrencyCode]
+        const chainDust = getChainDust(toMainnetCode, toWallet)
         if (chainDust != null && lt(calcResponse.toNativeAmount, chainDust)) {
           log(
             `Calculated quote to ${toCurrencyCode} below dust threshold (${calcResponse.toNativeAmount} < ${chainDust})`
@@ -685,7 +698,7 @@ export function makeThorchainBasedPlugin(
     } else {
       // Enforce dust threshold when receiving native mainnet coins.
       if (toTokenId == null) {
-        const chainDust = dustThresholds[toCurrencyCode]
+        const chainDust = getChainDust(toMainnetCode, toWallet)
         if (chainDust != null && lt(nativeAmount, chainDust)) {
           log(
             `To ${toCurrencyCode} below dust threshold (${nativeAmount} < ${chainDust})`
@@ -723,7 +736,7 @@ export function makeThorchainBasedPlugin(
       // Check dust thresholds once more to account for the quote that includes
       // whatever slippage. We don't know what the limit should be in this case.
       if (fromTokenId == null) {
-        const chainDust = dustThresholds[fromCurrencyCode]
+        const chainDust = getChainDust(fromMainnetCode, fromWallet)
         if (chainDust != null && lt(calcResponse.fromNativeAmount, chainDust)) {
           log(
             `Calculated quote from ${fromCurrencyCode} below dust threshold (${calcResponse.fromNativeAmount} < ${chainDust})`
