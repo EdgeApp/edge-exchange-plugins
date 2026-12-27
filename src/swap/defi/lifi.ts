@@ -633,6 +633,8 @@ export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       toWallet,
       quoteFor
     } = request
+    // LI.FI quotes an exact receive amount from a separate endpoint,
+    // /v1/quote/toAmount, which this plugin does not implement:
     if (quoteFor !== 'from') {
       throw new SwapCurrencyError(swapInfo, request)
     }
