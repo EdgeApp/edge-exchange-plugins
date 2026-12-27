@@ -610,6 +610,10 @@ interface Script {
   assetDelays?: number[]
   /** The asset table's headers arrive but its body never does. */
   assetBodyStalls?: boolean
+  /** An error body the quotes call answers with (status 422). */
+  quoteError?: unknown
+  /** How many `quotes` calls answer `quoteError`. All of them unless given. */
+  quoteErrorCalls?: number
   /**
    * An error body the create-exchange call answers with (status 400) instead of
    * an order, for asserting how a rejection is phrased to the user.
@@ -684,6 +688,8 @@ const makeScriptedPlugin = (script: Script): ScriptedRun => {
     assetBodies = [SCRIPTED_ASSETS],
     assetDelays = [0],
     assetBodyStalls = false,
+    quoteError,
+    quoteErrorCalls = Infinity,
     orderError,
     orderStatuses = [200],
     assetStatuses = [200],
@@ -755,6 +761,9 @@ const makeScriptedPlugin = (script: Script): ScriptedRun => {
           windowMs: 60000,
           ...(retryAfter == null ? {} : { retryAfter })
         })
+      }
+      if (quoteError != null && quoteCall <= quoteErrorCalls) {
+        return reply(422, quoteError)
       }
       return reply(200, { quotes })
     }
@@ -1703,6 +1712,53 @@ describe('houdini offline behaviors', function () {
     expect(String(error)).does.not.contain('Validation Failed')
   })
 
+  it('turns the published limit codes into limit errors', async function () {
+    const cases = [
+      ['AMOUNT_TOO_LOW', 'SwapBelowLimitError: Amount is too low'],
+      ['QUOTE_OVER_LIMIT', 'SwapAboveLimitError: Amount is too high'],
+      ['SWAP_AMOUNT_IS_OUT_OF_BOUNDS', 'Error: HoudiniSwap: reason']
+    ]
+    for (const [code, expected] of cases) {
+      const body = { code, message: 'reason' }
+      for (const script of [
+        { quotes: [privateQuote], quoteError: body },
+        { quotes: [privateQuote], orderError: body },
+        { quotes: [dexQuote], orderError: body }
+      ]) {
+        let error: unknown
+        await quoteSonicToStellar(makeScriptedPlugin(script)).catch(
+          (caught: unknown) => {
+            error = caught
+          }
+        )
+        expect(String(error)).equals(expected)
+      }
+    }
+
+    // The app shows a stated bound to the user, so it stays in the error:
+    const message = 'Amount is too low, minimum is 60 USD'
+    const statedBound = await quoteSonicToStellar(
+      makeScriptedPlugin({
+        quotes: [],
+        quoteError: { code: 'AMOUNT_TOO_LOW', message }
+      })
+    ).catch((caught: unknown) => String(caught))
+    expect(statedBound).equals(`Error: HoudiniSwap: ${message}`)
+
+    // A receive-priced request is out of range on its receive side:
+    let error: unknown
+    await quoteSonicToStellar(
+      makeScriptedPlugin({
+        quotes: [],
+        quoteError: { code: 'AMOUNT_TOO_LOW', message: 'reason' }
+      }),
+      { quoteFor: 'to' }
+    ).catch((caught: unknown) => {
+      error = caught
+    })
+    expect(error).deep.includes({ direction: 'to', nativeMin: '' })
+  })
+
   it('reports a field message repeated under two keys once', async function () {
     // A rejected payout address comes back under both `body.addressTo` and
     // `addressTo`, which read as "maxLength 200; maxLength 200".
@@ -1886,6 +1942,26 @@ describe('houdini offline behaviors', function () {
     )
     expect(quote.pluginId).equals('houdini')
     expect(quote.fromNativeAmount).equals('900000000000000000000')
+  })
+
+  it('sizes a max swap whose whole balance Houdini calls over the limit', async function () {
+    const overLimit = { code: 'QUOTE_OVER_LIMIT', message: 'reason' }
+    const run = makeScriptedPlugin({
+      quotes: [privateQuote],
+      quoteError: overLimit,
+      quoteErrorCalls: 1
+    })
+    const quote = await quoteSonicToStellar(run, { quoteFor: 'max' })
+    expect(quote.pluginId).equals('houdini')
+    expect(run.quoteUrls.length).equals(2)
+    expect(run.orderBodies.length).equals(1)
+
+    // The limit still holds once the fee is out:
+    const stillOver = await quoteSonicToStellar(
+      makeScriptedPlugin({ quotes: [privateQuote], quoteError: overLimit }),
+      { quoteFor: 'max' }
+    ).catch((error: unknown) => String(error))
+    expect(stillOver).equals('SwapAboveLimitError: Amount is too high')
   })
 
   it('refuses an order whose deposit amount exceeds the request', async function () {
