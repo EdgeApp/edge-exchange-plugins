@@ -300,7 +300,7 @@ const asExchangeInfoMap = asObject({
   })
 })
 
-const asPools = asArray(asPool)
+export const asPools = asArray(asPool)
 
 const asQuoteSwap = asObject({
   expected_amount_out: asOptional(asString), // "61409897"
