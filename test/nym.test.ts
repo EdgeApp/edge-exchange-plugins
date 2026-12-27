@@ -126,6 +126,13 @@ const makeFakeWallet = (opts: FakeWalletOpts): EdgeCurrencyWallet => {
 /** A 400 error body the fake `fetchCors` returns for the /quote endpoint. */
 type QuoteError = Record<string, unknown> | null
 
+interface FakeIoOpts {
+  /** The status `quoteError` arrives with. */
+  errorStatus?: number
+  /** Extra fields merged onto a successful quote. */
+  quoteExtra?: Record<string, unknown>
+}
+
 /**
  * Canned quote + order responses from NYM's partner API. The quote echoes the
  * requested `sourceAmount` back, as the live API does, so a max swap's second
@@ -133,7 +140,10 @@ type QuoteError = Record<string, unknown> | null
  * to make the /quote endpoint fail with that 400 body, mirroring NYM rejecting
  * an out-of-limit amount before it will quote.
  */
-const makeFakeIo = (quoteError: QuoteError = null): { fetchCors: Function } => {
+const makeFakeIo = (
+  quoteError: QuoteError = null,
+  { errorStatus = 400, quoteExtra = {} }: FakeIoOpts = {}
+): { fetchCors: Function } => {
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString()
   return {
     fetchCors: async (uri: string, opts: { body: string }) => {
@@ -141,7 +151,7 @@ const makeFakeIo = (quoteError: QuoteError = null): { fetchCors: Function } => {
       if (uri.endsWith('/quote') && quoteError != null) {
         return {
           ok: false,
-          status: 400,
+          status: errorStatus,
           json: async () => quoteError,
           text: async () => JSON.stringify(quoteError)
         }
@@ -158,7 +168,8 @@ const makeFakeIo = (quoteError: QuoteError = null): { fetchCors: Function } => {
             minSourceAmount: '1000000',
             maxSourceAmount: '10000000000000000000',
             minDestinationAmount: '1000000',
-            maxDestinationAmount: '100000000000'
+            maxDestinationAmount: '100000000000',
+            ...quoteExtra
           }
         : {
             orderId: 'order-1',
@@ -176,9 +187,12 @@ const makeFakeIo = (quoteError: QuoteError = null): { fetchCors: Function } => {
   }
 }
 
-const makePlugin = (quoteError: QuoteError = null): EdgeSwapPlugin =>
+const makePlugin = (
+  quoteError: QuoteError = null,
+  opts: FakeIoOpts = {}
+): EdgeSwapPlugin =>
   makeNymPlugin(({
-    io: makeFakeIo(quoteError),
+    io: makeFakeIo(quoteError, opts),
     initOptions: { apiKey: 'test-key' },
     log: { warn() {} }
   } as unknown) as EdgeCorePluginOptions)
@@ -386,5 +400,78 @@ describe('nym', function () {
           )
         }
       )
+  })
+
+  /** Quotes 0.1 ETH to NYM and returns the error the plugin rejected with. */
+  const getQuoteError = async (
+    quoteError: QuoteError,
+    opts?: FakeIoOpts
+  ): Promise<Error & { reason?: string }> => {
+    const request: EdgeSwapRequest = {
+      fromWallet: makeFakeWallet({
+        pluginId: 'ethereum',
+        currencyCode: 'ETH',
+        address: ETH_ADDRESS,
+        evmChainId: 1
+      }),
+      fromTokenId: null,
+      toWallet: makeNymWallet(),
+      toTokenId: null,
+      nativeAmount: '100000000000000000',
+      quoteFor: 'from'
+    }
+    return await makePlugin(quoteError, opts)
+      .fetchSwapQuote(request, undefined, { infoPayload: {} })
+      .then(
+        () => assert.fail('expected the quote to fail'),
+        (error: unknown) => error as Error
+      )
+  }
+
+  it('keeps a limit error that names no bound', async function () {
+    const error = await getQuoteError({
+      errors: [{ error: 'UnderLimitError' }]
+    })
+    assert.equal(error.name, 'SwapBelowLimitError')
+  })
+
+  it('classifies an error by its code, not by words in its message', async function () {
+    const region = await getQuoteError({
+      errors: [{ error: 'RegionRestricted' }]
+    })
+    assert.equal(region.name, 'SwapPermissionError')
+    assert.equal(region.reason, 'geoRestriction')
+
+    const pair = await getQuoteError({
+      errors: [{ error: 'InvalidRequest', message: 'Asset blocked' }]
+    })
+    assert.equal(pair.name, 'SwapCurrencyError')
+
+    const liquidity = await getQuoteError({
+      errors: [{ error: 'InsufficientLiquidity' }]
+    })
+    assert.equal(liquidity.name, 'Error')
+  })
+
+  it('reports an outage or a key problem as a provider failure', async function () {
+    const outage = await getQuoteError(
+      { errors: [{ error: 'InvalidRequest' }] },
+      { errorStatus: 500 }
+    )
+    assert.equal(outage.name, 'Error')
+
+    // NYM documents 403 as "API key lacks the required permission".
+    const forbidden = await getQuoteError(
+      { error: 'Forbidden' },
+      { errorStatus: 403 }
+    )
+    assert.equal(forbidden.name, 'Error')
+  })
+
+  it('rejects a quote for an amount other than the one requested', async function () {
+    const error = await getQuoteError(null, {
+      quoteExtra: { sourceAmount: '100000000000000001' }
+    })
+    assert.include(error.message, 'NYM quoted 100000000000000001')
   })
 })

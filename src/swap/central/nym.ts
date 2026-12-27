@@ -105,8 +105,20 @@ const asNymOrder = asObject({
   // host/scheme.
 })
 
+/**
+ * Error codes that mean NYM cannot swap this pair. A pair without NYM on one
+ * side reports as `InvalidRequest`. The other published codes are
+ * `RegionRestricted`, the two limit errors, `QuoteExpired` and
+ * `InsufficientLiquidity`.
+ */
+const UNSUPPORTED_PAIR_ERRORS = [
+  'AssetNotSupported',
+  'InvalidAsset',
+  'InvalidRequest'
+]
+
 // Error bodies come in two shapes:
-//   { errors: [{ error: 'InvalidRequest' | 'AssetNotSupported', message }] }
+//   { errors: [{ error: '<code>', message }] }
 //   { error: 'Quote rate limit exceeded ...' }
 // An amount outside a NYM asset's limits reports as one of the `errors` array
 // entries, carrying the boundary in native units for both sides:
@@ -178,25 +190,15 @@ export function makeNymPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     }
 
     const errorArray = asMaybe(asNymErrorArray)(parsed)
-    if (errorArray != null) {
-      const message = errorArray.errors
-        .map(e => e.message ?? e.error)
-        .join('; ')
-      // Region / geographic restriction.
-      if (/region|geo|country|blocked|jurisdiction/i.test(message)) {
+    if (errorArray != null && response.status < 500) {
+      const { errors } = errorArray
+      if (errors.some(e => e.error === 'RegionRestricted')) {
         throw new SwapPermissionError(swapInfo, 'geoRestriction')
       }
-      // Amount outside the asset's limits. NYM rejects this with a 400 BEFORE it
-      // returns a quote, so it never reaches the min/max check that a successful
-      // quote runs. Map it to the ranked limit errors: otherwise it falls
-      // through to `SwapCurrencyError`, which edge-core-js ranks BELOW an
-      // unrelated plugin's "unsupported pair", so a below-minimum balance
-      // surfaces as the misleading "No enabled exchanges support X to Y" (the
-      // in-app symptom on a native-EVM wallet whose whole balance is below the
-      // minimum, e.g. a small ETH balance on a max swap). The boundary side
-      // follows the request direction: a `to` quote is limited by the
-      // destination amount, everything else by the source amount.
-      const limitError = errorArray.errors.find(
+      // NYM rejects an out-of-range amount before it quotes, so the min/max
+      // check on a successful quote never sees it. The bound is optional in
+      // their API, and core's limit errors render without one.
+      const limitError = errors.find(
         e => e.error === 'UnderLimitError' || e.error === 'OverLimitError'
       )
       if (limitError != null) {
@@ -205,23 +207,22 @@ export function makeNymPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
           side === 'to'
             ? limitError.destinationAmountLimit
             : limitError.sourceAmountLimit
-        if (limit != null) {
-          if (limitError.error === 'UnderLimitError') {
-            throw new SwapBelowLimitError(swapInfo, limit, side)
-          }
-          throw new SwapAboveLimitError(swapInfo, limit, side)
-        }
+        throw limitError.error === 'UnderLimitError'
+          ? new SwapBelowLimitError(swapInfo, limit, side)
+          : new SwapAboveLimitError(swapInfo, limit, side)
       }
-      // Unsupported asset or pair/direction (e.g. selling NYM to a UTXO chain).
-      throw new SwapCurrencyError(swapInfo, request)
+      if (errors.some(e => UNSUPPORTED_PAIR_ERRORS.includes(e.error))) {
+        throw new SwapCurrencyError(swapInfo, request)
+      }
+      throw new Error(
+        `NYM ${stage} failed: ${errors
+          .map(e => e.message ?? e.error)
+          .join('; ')}`
+      )
     }
 
-    // 403 with no parsable error body: treat as a permission restriction.
-    if (response.status === 403) {
-      throw new SwapPermissionError(swapInfo, 'geoRestriction')
-    }
-
-    // { error: 'message' } (e.g. 429 rate limiting) or anything else: transient.
+    // { error: 'message' } (429 rate limiting, or a 401 or 403 about our API
+    // key) or an outage:
     const simpleError = asMaybe(asNymSimpleError)(parsed)
     throw new Error(
       `NYM ${stage} returned error code ${response.status}${
@@ -316,6 +317,16 @@ export function makeNymPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     }
     if (enforceMax && gt(request.nativeAmount, max)) {
       throw new SwapAboveLimitError(swapInfo, max, side)
+    }
+
+    // The quoted source amount is what the wallet signs, so it has to be the
+    // amount the user entered. NYM echoes the pinned side back exactly.
+    const quotedAmount =
+      quoteFor === 'to' ? quote.destinationAmount : quote.sourceAmount
+    if (quotedAmount !== request.nativeAmount) {
+      throw new Error(
+        `NYM quoted ${quotedAmount} for a request of ${request.nativeAmount}`
+      )
     }
 
     return { quote, refundAddress, payoutAddress }
