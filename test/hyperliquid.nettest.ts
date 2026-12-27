@@ -22,6 +22,7 @@ import fetch from 'node-fetch'
 import { changenow } from '../src/mappings/changenow'
 import { exolix } from '../src/mappings/exolix'
 import { sideshift } from '../src/mappings/sideshift'
+import { asRateResponse } from '../src/swap/central/exolix'
 import { makeMpTradePlugin } from '../src/swap/central/mptrade'
 import { makeLifiPlugin } from '../src/swap/defi/lifi'
 
@@ -221,6 +222,31 @@ describe('Hyperliquid swap providers', function () {
     )
     // This is HyperCore's token id for HYPE, so it isn't a HyperEVM payout:
     assert.equal(network.contract, '0x0d01dc56dcaaca66ad901c959b4011ec')
+  })
+
+  it('Exolix answers a rate with its limits in both directions', async function () {
+    const params: { [key: string]: string } = {
+      coinFrom: 'BTC',
+      coinFromNetwork: 'BTC',
+      coinTo: 'HYPE',
+      coinToNetwork: exolix.get('hypercore') ?? '',
+      rateType: 'fixed'
+    }
+    const fetchRate = async (amounts: {
+      [key: string]: string
+    }): Promise<ReturnType<typeof asRateResponse>> => {
+      const query = new URLSearchParams({ ...params, ...amounts }).toString()
+      const response = await fetch(`https://exolix.com/api/v2/rate?${query}`)
+      return asRateResponse(await response.json())
+    }
+
+    // The plugin checks these before it creates an order:
+    const send = await fetchRate({ amount: '0.01' })
+    assert.isAbove(send.minAmount, 0)
+    assert.isNumber(send.maxAmount)
+    const receive = await fetchRate({ amount: '10', withdrawalAmount: '10' })
+    assert.isAbove(receive.withdrawMin, 0)
+    assert.isNumber(receive.withdrawMax)
   })
 
   it('Swapter names one network for HYPE payouts', async function () {

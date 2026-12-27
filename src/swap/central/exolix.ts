@@ -1,4 +1,4 @@
-import { gt, lt, mul } from 'biggystring'
+import { ceil, floor, gt, lt, min, mul } from 'biggystring'
 import {
   asEither,
   asMaybe,
@@ -65,6 +65,8 @@ const asInitOptions = asObject({
 })
 
 const MAX_USD_VALUE = '70000'
+/** The least an order may ask for, as a share of the request. */
+const MIN_ORDER_SHARE = '0.999'
 const INVALID_TOKEN_IDS: InvalidTokenIds = {
   from: {
     polygon: [
@@ -117,9 +119,11 @@ const uri = 'https://exolix.com/api/v2/'
 
 const expirationMs = 1000 * 60
 
-const asRateResponse = asObject({
+export const asRateResponse = asObject({
   minAmount: asNumber,
   withdrawMin: asOptional(asNumber, 0),
+  maxAmount: asOptional(asEither(asNumber, asNull), null),
+  withdrawMax: asOptional(asEither(asNumber, asNull), null),
   fromAmount: asNumber,
   toAmount: asNumber,
   message: asEither(asString, asNull)
@@ -138,9 +142,62 @@ export function makeExolixPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
   const { fetchCors = io.fetch } = io
   const { apiKey } = asInitOptions(opts.initOptions)
 
+  /** Limits Exolix to $70k USD. */
+  const checkMaxValue = async (
+    request: EdgeSwapRequestPlugin
+  ): Promise<void> => {
+    const isFrom = request.quoteFor === 'from'
+    const wallet = isFrom ? request.fromWallet : request.toWallet
+    const tokenId = isFrom ? request.fromTokenId : request.toTokenId
+    const currencyCode = isFrom
+      ? request.fromCurrencyCode
+      : request.toCurrencyCode
+    const exchangeAmount = nativeToDenomination(
+      wallet,
+      request.nativeAmount,
+      tokenId
+    )
+    const data = [{ currency_pair: `${currencyCode}_iso:USD` }]
+
+    const options = {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ data })
+    }
+    let rates: RatesRespose
+    try {
+      const response = await fetchRates(fetch, 'v2/exchangeRates', options)
+      if (!response.ok) {
+        const text = await response.text()
+        throw new Error(`status ${response.status} ${text.slice(0, 200)}`)
+      }
+      const reply = await response.json()
+      rates = asRatesResponse(reply)
+    } catch (error: unknown) {
+      throw new Error(`Exolix could not fetch rates: ${String(error)}`)
+    }
+
+    const exchangeRate = rates.data[0]?.exchangeRate
+    if (exchangeRate == null) throw new SwapCurrencyError(swapInfo, request)
+
+    if (gt(mul(exchangeAmount, exchangeRate), MAX_USD_VALUE)) {
+      const maxExchangeAmount = div18(MAX_USD_VALUE, exchangeRate)
+      throw new SwapAboveLimitError(
+        swapInfo,
+        floor(denominationToNative(wallet, maxExchangeAmount, tokenId), 0),
+        isFrom ? 'from' : 'to'
+      )
+    }
+  }
+
+  /**
+   * A max swap first asks for an order to price its network fee. The whole
+   * balance can be above a limit that the spendable amount is not, so
+   * `isMaxProbe` stays within the maximum instead of refusing.
+   */
   const getFixedQuote = async (
     request: EdgeSwapRequestPlugin,
-    _userSettings: Object | undefined
+    isMaxProbe: boolean
   ): Promise<SwapOrder> => {
     async function call(
       method: 'GET' | 'POST',
@@ -183,10 +240,14 @@ export function makeExolixPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
             return resJson
           }
 
-          log.warn(`Error retrieving Exolix quote: ${String(resJson)}`)
+          const text = JSON.stringify(resJson).slice(0, 200)
+          log(`Exolix has no quote: ${text}`)
           throw new SwapCurrencyError(swapInfo, request)
         }
-        throw new Error(`Exolix returned error code ${response.status}`)
+        const text = await response.text()
+        throw new Error(
+          `Exolix returned error code ${response.status}: ${text.slice(0, 200)}`
+        )
       }
 
       return await response.json()
@@ -216,7 +277,7 @@ export function makeExolixPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
             request.toTokenId
           )
 
-    const quoteAmount = parseFloat(exchangeQuoteAmount)
+    let quoteAmount = parseFloat(exchangeQuoteAmount)
 
     const {
       fromCurrencyCode,
@@ -239,31 +300,68 @@ export function makeExolixPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       quoteParams.withdrawalAmount = quoteAmount
     }
 
+    // Check the value alongside, but let the limits Exolix names win:
+    const valueCheck = isMaxProbe
+      ? undefined
+      : checkMaxValue(request).catch((error: unknown) => ({ error }))
+
     // Get Rate
     const rateResponse = asRateResponse(await call('GET', 'rate', quoteParams))
 
     // Check rate minimum:
     if (request.quoteFor === 'from') {
-      const nativeMin = denominationToNative(
-        request.fromWallet,
-        rateResponse.minAmount.toString(),
-        request.fromTokenId
+      const nativeMin = ceil(
+        denominationToNative(
+          request.fromWallet,
+          rateResponse.minAmount.toString(),
+          request.fromTokenId
+        ),
+        0
       )
 
       if (lt(request.nativeAmount, nativeMin)) {
         throw new SwapBelowLimitError(swapInfo, nativeMin, 'from')
       }
     } else {
-      const nativeMin = denominationToNative(
-        request.toWallet,
-        rateResponse.withdrawMin.toString(),
-        request.toTokenId
+      const nativeMin = ceil(
+        denominationToNative(
+          request.toWallet,
+          rateResponse.withdrawMin.toString(),
+          request.toTokenId
+        ),
+        0
       )
 
       if (lt(request.nativeAmount, nativeMin)) {
         throw new SwapBelowLimitError(swapInfo, nativeMin, 'to')
       }
     }
+
+    // The next call creates an order, so check the maximums first:
+    const isFrom = request.quoteFor === 'from'
+    const maxAmount = isFrom ? rateResponse.maxAmount : rateResponse.withdrawMax
+    if (maxAmount != null) {
+      const nativeMax = floor(
+        denominationToNative(
+          isFrom ? request.fromWallet : request.toWallet,
+          maxAmount.toString(),
+          isFrom ? request.fromTokenId : request.toTokenId
+        ),
+        0
+      )
+      if (gt(request.nativeAmount, nativeMax)) {
+        if (!isMaxProbe) {
+          throw new SwapAboveLimitError(
+            swapInfo,
+            nativeMax,
+            isFrom ? 'from' : 'to'
+          )
+        }
+        quoteAmount = maxAmount
+      }
+    }
+    const valueFailure = await valueCheck
+    if (valueFailure != null) throw valueFailure.error
 
     // Make the transaction:
     const exchangeParams: Record<string, any> = {
@@ -287,11 +385,32 @@ export function makeExolixPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     const callJson = await call('POST', 'transactions', exchangeParams)
     const quoteInfo = asQuoteInfo(callJson)
 
-    const fromNativeAmount = denominationToNative(
+    let fromNativeAmount = denominationToNative(
       request.fromWallet,
       quoteInfo.amount.toString(),
       request.fromTokenId
     )
+
+    // The wallet pays the amount in the reply, so it must be the requested one,
+    // unless Exolix rounds it down:
+    if (isFrom) {
+      const sentNativeAmount = denominationToNative(
+        request.fromWallet,
+        quoteAmount.toString(),
+        request.fromTokenId
+      )
+      if (
+        gt(fromNativeAmount, sentNativeAmount) ||
+        lt(fromNativeAmount, mul(sentNativeAmount, MIN_ORDER_SHARE))
+      ) {
+        log.warn(
+          `Exolix order ${quoteInfo.id} asks for ${quoteInfo.amount}, not ${quoteAmount}`
+        )
+        throw new SwapCurrencyError(swapInfo, request)
+      }
+      // The request goes out as a float, which can round up the last digits:
+      fromNativeAmount = min(fromNativeAmount, request.nativeAmount)
+    }
 
     const toNativeAmount = denominationToNative(
       request.toWallet,
@@ -355,10 +474,7 @@ export function makeExolixPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
 
   const out: EdgeSwapPlugin = {
     swapInfo,
-    async fetchSwapQuote(
-      req: EdgeSwapRequest,
-      userSettings: Object | undefined
-    ): Promise<EdgeSwapQuote> {
+    async fetchSwapQuote(req: EdgeSwapRequest): Promise<EdgeSwapQuote> {
       const request = convertRequest(req)
 
       checkInvalidTokenIds(INVALID_TOKEN_IDS, request, swapInfo)
@@ -377,80 +493,9 @@ export function makeExolixPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         throw new SwapCurrencyError(swapInfo, request)
       }
 
-      const newRequest = await getMaxSwappable(
-        getFixedQuote,
-        request,
-        userSettings
-      )
-      const fixedOrder = await getFixedQuote(newRequest, userSettings)
-      const fixedResult = await makeSwapPluginQuote(fixedOrder)
-
-      // Limit exolix to $70k USD
-      let currencyCode: string
-      let exchangeAmount: string
-      let denomToNative: string
-      if (newRequest.quoteFor === 'from') {
-        currencyCode = newRequest.fromCurrencyCode
-        exchangeAmount = nativeToDenomination(
-          newRequest.fromWallet,
-          newRequest.nativeAmount,
-          newRequest.fromTokenId
-        )
-        denomToNative = denominationToNative(
-          newRequest.fromWallet,
-          '1',
-          newRequest.fromTokenId
-        )
-      } else {
-        currencyCode = newRequest.toCurrencyCode
-        exchangeAmount = nativeToDenomination(
-          newRequest.toWallet,
-          newRequest.nativeAmount,
-          newRequest.toTokenId
-        )
-        denomToNative = denominationToNative(
-          newRequest.toWallet,
-          '1',
-          newRequest.toTokenId
-        )
-      }
-      const data = [{ currency_pair: `${currencyCode}_iso:USD` }]
-
-      const options = {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ data })
-      }
-      let rates: RatesRespose
-      try {
-        const response = await fetchRates(fetch, 'v2/exchangeRates', options)
-        if (!response.ok) {
-          const text = await response.text()
-          throw new Error(`Error fetching rates: ${text}`)
-        }
-        const reply = await response.json()
-        rates = asRatesResponse(reply)
-      } catch (e) {
-        log.error('Error fetching rates', String(e))
-        throw new Error('Error fetching rates')
-      }
-
-      const { exchangeRate } = rates.data[0]
-      if (exchangeRate == null) throw new SwapCurrencyError(swapInfo, request)
-
-      const usdValue = mul(exchangeAmount, exchangeRate)
-      const maxExchangeAmount = div18(MAX_USD_VALUE, exchangeRate)
-      const maxNativeAmount = mul(maxExchangeAmount, denomToNative)
-
-      if (gt(usdValue, MAX_USD_VALUE)) {
-        throw new SwapAboveLimitError(
-          swapInfo,
-          maxNativeAmount,
-          newRequest.quoteFor === 'from' ? 'from' : 'to'
-        )
-      }
-
-      return fixedResult
+      const newRequest = await getMaxSwappable(getFixedQuote, request, true)
+      const fixedOrder = await getFixedQuote(newRequest, false)
+      return await makeSwapPluginQuote(fixedOrder)
     }
   }
 
