@@ -189,15 +189,15 @@ export async function makeSwapPluginQuote(
         quoteId = tx.txid
       }
 
-      await fromWallet.saveTx(signedTransaction)
+      await fromWallet.saveTx(broadcastedTransaction)
 
       // For token transactions that spend the parent gas currency, add
       // a fee action
       if (
-        signedTransaction.tokenId != null &&
-        signedTransaction.parentNetworkFee != null &&
-        signedTransaction.assetAction != null &&
-        signedTransaction.savedAction != null
+        broadcastedTransaction.tokenId != null &&
+        broadcastedTransaction.parentNetworkFee != null &&
+        broadcastedTransaction.assetAction != null &&
+        broadcastedTransaction.savedAction != null
       ) {
         // Only tag the network fee if any of the following is true:
         // 1. Not a DEX transaction
@@ -208,16 +208,16 @@ export async function makeSwapPluginQuote(
           fromWallet.id !== toWallet.id ||
           (request.fromTokenId != null && request.toTokenId != null)
         ) {
-          const assetActionType: EdgeAssetActionType = signedTransaction.assetAction.assetActionType.startsWith(
+          const assetActionType: EdgeAssetActionType = broadcastedTransaction.assetAction.assetActionType.startsWith(
             'swap'
           )
             ? 'swapNetworkFee'
             : 'transferNetworkFee'
           await fromWallet.saveTxAction({
-            txid: signedTransaction.txid,
+            txid: broadcastedTransaction.txid,
             tokenId: null,
             assetAction: { assetActionType },
-            savedAction: signedTransaction.savedAction
+            savedAction: broadcastedTransaction.savedAction
           })
         }
       }
