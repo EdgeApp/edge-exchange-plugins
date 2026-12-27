@@ -794,6 +794,9 @@ export function makeRangoPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       actionType: 'swap',
       swapInfo,
       orderUri: orderUriValue,
+      // Reports keys Rango orders by this id. Without it, the swap result
+      // falls back to the transaction hash.
+      orderId: trackingId,
       isEstimate: true,
       toAsset: {
         pluginId: toWallet.currencyInfo.pluginId,
