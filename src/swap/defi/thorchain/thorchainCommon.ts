@@ -549,8 +549,8 @@ export function makeThorchainBasedPlugin(
           perAssetSpread: perAssetSpreadStreaming
         })
 
-    log.warn(`volatilitySpreadFinal: ${volatilitySpreadFinal.toString()}`)
-    log.warn(
+    log(`volatilitySpreadFinal: ${volatilitySpreadFinal.toString()}`)
+    log(
       `volatilitySpreadStreamingFinal: ${volatilitySpreadStreamingFinal.toString()}`
     )
 
