@@ -92,7 +92,7 @@ const asInitOptions = asObject({
 // The order status page is on the app host, keyed by a query parameter. The
 // marketing site has no order route.
 const orderUri = 'https://app.houdini.com/order-details?houdiniId='
-const uri = 'https://api-partner.houdiniswap.com/v2/'
+export const HOUDINI_URI = 'https://api-partner.houdiniswap.com/v2/'
 
 // Houdini quotes/exchanges are keyed by an opaque token id, so destination
 // addresses pass straight through. Zcash is the lone exception: Houdini only
@@ -266,7 +266,7 @@ interface HoudiniFailure {
  * the top-level one, which is generic exactly when they are present. A body
  * that is not the envelope reports `endpoint`, the status and the raw text.
  */
-function readHoudiniFailure(
+export function readHoudiniFailure(
   endpoint: string,
   status: number,
   text: string
@@ -306,11 +306,16 @@ const asHoudiniRateLimitError = asMaybe(
 )
 
 /** The `quotes` codes for an amount outside every route's range. */
-const AMOUNT_TOO_LOW_CODE = 'AMOUNT_TOO_LOW'
-const AMOUNT_TOO_HIGH_CODE = 'QUOTE_OVER_LIMIT'
+export const AMOUNT_TOO_LOW_CODE = 'AMOUNT_TOO_LOW'
+export const AMOUNT_TOO_HIGH_CODE = 'QUOTE_OVER_LIMIT'
 
 /** The bound in "minimum is 10 USD" or "quote over 600000 USD". */
 const USD_LIMIT_REGEX = /(?:minimum is|over) (\d[\d,]*(?:\.\d+)?) USD/i
+
+/** The USD bound in a limit message, or `undefined` when it names none. */
+export function readUsdLimit(message: string): string | undefined {
+  return USD_LIMIT_REGEX.exec(message)?.[1].replace(/,/g, '')
+}
 
 // Backoff for a rate-limited call. Houdini is an aggregator whose per-pair
 // availability fluctuates, so a 429 must never be mistaken for a missing
@@ -550,7 +555,7 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       const reply = await fetchProvider(
         `Houdini ${callName}`,
         fetchCors,
-        uri + path,
+        HOUDINI_URI + path,
         { ...init, headers, corsBypass }
       )
       if (reply.status !== 429) return reply
@@ -757,7 +762,7 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     tokenId: EdgeTokenId,
     rounding: 'up' | 'down'
   ): Promise<string | undefined> {
-    const usdLimit = USD_LIMIT_REGEX.exec(message)?.[1].replace(/,/g, '')
+    const usdLimit = readUsdLimit(message)
     if (usdLimit == null) return undefined
 
     const { pluginId } = wallet.currencyInfo
