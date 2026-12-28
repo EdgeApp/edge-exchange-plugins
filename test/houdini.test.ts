@@ -1170,6 +1170,18 @@ describe('houdini offline behaviors', function () {
     expect(String(error)).contains('needs a step Edge cannot sign')
   })
 
+  it('declines a dex route with no contract call to sign', async function () {
+    const badMetadata = [{ data: '' }, { data: '0x' }, { to: '' }]
+    for (const dexMetadata of badMetadata) {
+      const run = makeScriptedPlugin({ quotes: [dexQuote], dexMetadata })
+      const error = await quoteSonicToStellar(run).then(
+        () => undefined,
+        (error: unknown) => error
+      )
+      expect(String(error)).contains('needs a step Edge cannot sign')
+    }
+  })
+
   it('refuses a dex transaction value above the requested amount', async function () {
     const run = makeScriptedPlugin({
       quotes: [dexQuote],

@@ -1375,8 +1375,10 @@ export function makeHoudiniPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         asHoudiniDexOrder,
         await orderResponse.json()
       )
-      const { offChain = false, to, data, value } = dexOrder.metadata
-      if (offChain || to == null || data == null || value == null) {
+      const { offChain = false, to = '', data = '', value } = dexOrder.metadata
+      // Without call data, the spend would be a plain transfer to the contract:
+      const hasCall = to !== '' && /^(0x)?[0-9a-f]+$/i.test(data)
+      if (offChain || !hasCall || value == null) {
         lastError = 'HoudiniSwap: this route needs a step Edge cannot sign'
         return undefined
       }
