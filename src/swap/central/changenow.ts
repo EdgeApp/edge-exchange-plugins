@@ -1,4 +1,4 @@
-import { gt, lt } from 'biggystring'
+import { ceil, floor, gt, lt } from 'biggystring'
 import {
   asArray,
   asDate,
@@ -325,10 +325,13 @@ export function makeChangeNowPlugin(
         throw new SwapCurrencyError(swapInfo, request)
       }
 
-      const toNativeAmount = denominationToNative(
-        request.toWallet,
-        toAmount.toString(),
-        request.toTokenId
+      const toNativeAmount = floor(
+        denominationToNative(
+          request.toWallet,
+          toAmount.toString(),
+          request.toTokenId
+        ),
+        0
       )
 
       const memos: EdgeMemo[] =
@@ -404,10 +407,14 @@ export function makeChangeNowPlugin(
         validUntil
       } = await createOrder(flow, false, largeDenomAmount)
 
-      const fromNativeAmount = denominationToNative(
-        request.fromWallet,
-        fromAmount.toString(),
-        request.fromTokenId
+      // Paying a fraction less could fall short of the order:
+      const fromNativeAmount = ceil(
+        denominationToNative(
+          request.fromWallet,
+          fromAmount.toString(),
+          request.fromTokenId
+        ),
+        0
       )
 
       const memos: EdgeMemo[] =

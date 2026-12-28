@@ -412,11 +412,16 @@ export function makeExolixPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       // The request goes out as a float, which can round up the last digits:
       fromNativeAmount = min(fromNativeAmount, request.nativeAmount)
     }
+    // Paying a fraction less could fall short of the order:
+    fromNativeAmount = ceil(fromNativeAmount, 0)
 
-    const toNativeAmount = denominationToNative(
-      request.toWallet,
-      quoteInfo.amountTo.toString(),
-      request.toTokenId
+    const toNativeAmount = floor(
+      denominationToNative(
+        request.toWallet,
+        quoteInfo.amountTo.toString(),
+        request.toTokenId
+      ),
+      0
     )
 
     const memos: EdgeMemo[] =

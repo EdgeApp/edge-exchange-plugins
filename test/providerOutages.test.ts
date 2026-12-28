@@ -15,7 +15,8 @@ import { makeSideshiftPlugin } from '../src/swap/central/sideshift'
 const makeFakeWallet = (
   pluginId: string,
   currencyCode: string,
-  multiplier: string = '100000000'
+  multiplier: string = '100000000',
+  spends: EdgeSpendInfo[] = []
 ): EdgeCurrencyWallet => {
   const currencyInfo = {
     pluginId,
@@ -29,6 +30,7 @@ const makeFakeWallet = (
       return [{ addressType: 'publicAddress', publicAddress: '0x1234' }]
     },
     async makeSpend(spendInfo: EdgeSpendInfo) {
+      spends.push(spendInfo)
       throw new Error(
         `spends ${String(spendInfo.spendTargets[0].nativeAmount)}`
       )
@@ -88,6 +90,8 @@ const requestQuote = async (
     fromMultiplier?: string
     nativeAmount?: string
     quoteFor?: 'from' | 'to'
+    spends?: EdgeSpendInfo[]
+    toMultiplier?: string
     warnings?: unknown[][]
   } = {}
 ): Promise<Error> => {
@@ -95,6 +99,8 @@ const requestQuote = async (
     fromMultiplier,
     nativeAmount = '1000000',
     quoteFor = 'from',
+    spends,
+    toMultiplier,
     warnings = []
   } = opts
   const makeReply = (status: number, text: string): object => ({
@@ -123,9 +129,9 @@ const requestQuote = async (
   return await plugin
     .fetchSwapQuote(
       {
-        fromWallet: makeFakeWallet('bitcoin', 'BTC', fromMultiplier),
+        fromWallet: makeFakeWallet('bitcoin', 'BTC', fromMultiplier, spends),
         fromTokenId: null,
-        toWallet: makeFakeWallet('hyperevm', 'HYPE'),
+        toWallet: makeFakeWallet('hyperevm', 'HYPE', toMultiplier),
         toTokenId: null,
         nativeAmount,
         quoteFor
@@ -515,6 +521,75 @@ describe('provider outages', function () {
     const receive = await requestDeposit('0.02', { quoteFor: 'to' })
     assert.equal(receive.message, 'spends 2000000')
   })
+
+  const ORDERS: Array<[string, object, (uri: string) => Reply | undefined]> = [
+    [
+      'ChangeNow',
+      {
+        id: 'order',
+        fromAmount: 1.23456,
+        toAmount: 6.54321,
+        payinAddress: '0x5678'
+      },
+      uri => {
+        if (uri.includes('/range')) {
+          return { status: 200, text: '{"minAmount":0.001,"maxAmount":null}' }
+        }
+        if (uri.includes('/estimated-amount')) {
+          return { status: 200, text: '{"rateId":null,"validUntil":null}' }
+        }
+      }
+    ],
+    [
+      'SideShift.ai',
+      {
+        id: 'order',
+        expiresAt: '2100-01-01T00:00:00.000Z',
+        depositAddress: '0x5678',
+        depositAmount: '1.23456',
+        settleAmount: '6.54321'
+      },
+      answerSideshift
+    ]
+  ]
+  for (const [name, order, answer] of ORDERS) {
+    it(`${name} rounds order amounts to whole units`, async function () {
+      const requestOrder = async (
+        quoteFor: 'from' | 'to',
+        changes: object = {}
+      ): Promise<EdgeSpendInfo> => {
+        const spends: EdgeSpendInfo[] = []
+        await requestQuote(
+          PROVIDERS[name],
+          200,
+          JSON.stringify({ ...order, ...changes }),
+          answer,
+          {
+            fromMultiplier: '1000',
+            nativeAmount: '1234',
+            quoteFor,
+            spends,
+            toMultiplier: '1000'
+          }
+        )
+        return spends[0]
+      }
+
+      // The deposit must cover the order, so it rounds up:
+      const receive = await requestOrder('to')
+      assert.equal(receive.spendTargets[0].nativeAmount, '1235')
+
+      // The payout never shows more than the order sends:
+      const send = await requestOrder('from', {
+        depositAmount: '1.234',
+        fromAmount: 1.234
+      })
+      assert.equal(send.spendTargets[0].nativeAmount, '1234')
+      const { savedAction } = send
+      assert(savedAction?.actionType === 'swap')
+      assert.equal(savedAction.toAsset.nativeAmount, '6543')
+    })
+  }
 
   it('SideShift reads a disabled coin as unsupported', async function () {
     // The live service answers a disabled coin with a 500:

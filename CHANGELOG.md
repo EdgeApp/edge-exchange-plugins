@@ -13,6 +13,7 @@
 - fixed: (ChangeNOW, MoonPay Trade, SideShift) Report provider failures instead of unsupported pairs
 - fixed: (Exolix) Check the maximum swap amount before creating an order
 - fixed: (ChangeNOW, LetsExchange, SideShift) Refuse orders that ask for a different deposit than requested
+- fixed: (ChangeNOW, Exolix, SideShift) Quotes failing when an order amount has too many decimals for the asset
 
 ## 2.57.1 (2026-09-29)
 

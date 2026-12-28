@@ -385,6 +385,23 @@ describe('Exolix orders', function () {
     assert.equal(orders[0].withdrawalAmount, 1)
   })
 
+  it('rounds order amounts to whole units', async function () {
+    const { result } = await requestQuote(
+      {
+        order: { body: { ...ORDER, amount: 1.23456, amountTo: 6.54321 } },
+        usdRate: { body: { data: [makeUsdRate('70', 'HYPE')] } }
+      },
+      {
+        fromWallet: makeFakeWallet('bitcoin', 'BTC', '0', '1000'),
+        toWallet: makeFakeWallet('hypercore', 'HYPE', '0', '1000'),
+        nativeAmount: '6543',
+        quoteFor: 'to'
+      }
+    )
+    assert.equal(result.fromNativeAmount, '1235')
+    assert.equal(result.toNativeAmount, '6543')
+  })
+
   it('quotes a pair without a maximum', async function () {
     const { result } = await requestQuote({
       rate: { body: { ...RATE, maxAmount: null } }

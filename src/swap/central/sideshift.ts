@@ -295,11 +295,16 @@ const fetchSwapQuoteInner = async (
     // Rounding must not spend more than the user entered:
     amountExpectedFromNative = min(amountExpectedFromNative, nativeAmount)
   }
+  // Paying a fraction less could fall short of the order:
+  amountExpectedFromNative = ceil(amountExpectedFromNative, 0)
 
-  const amountExpectedToNative = denominationToNative(
-    request.toWallet,
-    order.settleAmount,
-    request.toTokenId
+  const amountExpectedToNative = floor(
+    denominationToNative(
+      request.toWallet,
+      order.settleAmount,
+      request.toTokenId
+    ),
+    0
   )
 
   const isEstimate = false
