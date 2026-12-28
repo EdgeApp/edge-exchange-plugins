@@ -5,7 +5,8 @@ import {
   EdgeSpendInfo,
   EdgeSwapRequest,
   EdgeToken,
-  SwapAboveLimitError
+  SwapAboveLimitError,
+  SwapBelowLimitError
 } from 'edge-core-js/types'
 import { describe, it } from 'mocha'
 
@@ -171,12 +172,16 @@ describe('LetsExchange asset list', function () {
 })
 
 describe('LetsExchange limits', function () {
-  it('reports the maximum when the amount is above it', async function () {
+  /** Requests 0.1 ETH, or that much HYPE, against the given limits. */
+  const requestLimits = async (
+    minAmount: string,
+    maxAmount: string
+  ): Promise<Error & Partial<SwapAboveLimitError & SwapBelowLimitError>> => {
     const coins = [
       { code: 'ETH', networks: [{ code: 'ETH', contract_address: null }] },
       { code: 'HYPE', networks: [{ code: 'HYPEEVM', contract_address: null }] }
     ]
-    const info = { min_amount: '0.01', max_amount: '0.05', amount: '1' }
+    const info = { min_amount: minAmount, max_amount: maxAmount, amount: '1' }
     const plugin = makeLetsExchangePlugin(({
       io: {
         fetchCors: async (uri: string) => ({
@@ -189,14 +194,27 @@ describe('LetsExchange limits', function () {
       log: Object.assign(() => {}, { warn() {} })
     } as unknown) as EdgeCorePluginOptions)
 
-    const error = await plugin
+    return await plugin
       .fetchSwapQuote(makeRequest(null), undefined, { infoPayload: {} })
       .then(
         () => assert.fail('expected an error'),
-        (error: SwapAboveLimitError) => error
+        (error: Error) => error
       )
+  }
+
+  it('reports the maximum when the amount is above it', async function () {
+    const error = await requestLimits('0.01', '0.05')
     assert.equal(error.name, 'SwapAboveLimitError')
     assert.equal(error.nativeMax, '50000000000000000')
+  })
+
+  it('rounds its limits to whole units', async function () {
+    const below = await requestLimits('0.2000000000000000001', '1')
+    assert.equal(below.name, 'SwapBelowLimitError')
+    assert.equal(below.nativeMin, '200000000000000001')
+    const above = await requestLimits('0.01', '0.0500000000000000019')
+    assert.equal(above.name, 'SwapAboveLimitError')
+    assert.equal(above.nativeMax, '50000000000000001')
   })
 })
 

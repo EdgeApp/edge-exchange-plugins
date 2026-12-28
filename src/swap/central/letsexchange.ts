@@ -1,4 +1,4 @@
-import { gt, lt, min } from 'biggystring'
+import { ceil, floor, gt, lt, min } from 'biggystring'
 import {
   asArray,
   asEither,
@@ -261,18 +261,14 @@ export function makeLetsExchangePlugin(
     })
     const reply = asInfoReply(response)
 
-    // Check the min/max:
-    const nativeMin = reverseQuote
-      ? denominationToNative(
-          request.toWallet,
-          reply.min_amount,
-          request.toTokenId
-        )
-      : denominationToNative(
-          request.fromWallet,
-          reply.min_amount,
-          request.fromTokenId
-        )
+    // Check the min/max, in whole units of the asset the amount is for:
+    const [limitWallet, limitTokenId] = reverseQuote
+      ? [request.toWallet, request.toTokenId]
+      : [request.fromWallet, request.fromTokenId]
+    const nativeMin = ceil(
+      denominationToNative(limitWallet, reply.min_amount, limitTokenId),
+      0
+    )
 
     if (lt(request.nativeAmount, nativeMin)) {
       throw new SwapBelowLimitError(
@@ -282,17 +278,10 @@ export function makeLetsExchangePlugin(
       )
     }
 
-    const nativeMax = reverseQuote
-      ? denominationToNative(
-          request.toWallet,
-          reply.max_amount,
-          request.toTokenId
-        )
-      : denominationToNative(
-          request.fromWallet,
-          reply.max_amount,
-          request.fromTokenId
-        )
+    const nativeMax = floor(
+      denominationToNative(limitWallet, reply.max_amount, limitTokenId),
+      0
+    )
 
     if (gt(nativeMax, '0')) {
       if (gt(request.nativeAmount, nativeMax)) {
