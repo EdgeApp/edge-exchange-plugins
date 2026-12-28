@@ -1,4 +1,4 @@
-import { abs, ceil, floor, gt, min, sub } from 'biggystring'
+import { ceil, floor, gt, min, sub } from 'biggystring'
 import {
   asArray,
   asBoolean,
@@ -31,6 +31,7 @@ import { sideshift as sideshiftMapping } from '../../mappings/sideshift'
 import {
   ChainCodeTickerMap,
   checkWhitelistedMainnetCodes,
+  coversDeposit,
   CurrencyPluginIdSwapChainCodeMap,
   ensureInFuture,
   getChainAndTokenCodes,
@@ -277,7 +278,15 @@ const fetchSwapQuoteInner = async (
   )
   if (request.quoteFor === 'from') {
     const { nativeAmount } = request
-    if (gt(abs(sub(amountExpectedFromNative, nativeAmount)), roundingNative)) {
+    if (
+      !coversDeposit(
+        request.fromWallet,
+        request.fromTokenId,
+        amountExpectedFromNative,
+        nativeAmount
+      ) ||
+      gt(sub(nativeAmount, amountExpectedFromNative), roundingNative)
+    ) {
       log.warn(
         `SideShift order ${order.id} takes ${amountExpectedFromNative}, not the requested ${nativeAmount}`
       )

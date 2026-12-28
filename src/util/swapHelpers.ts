@@ -1,4 +1,4 @@
-import { add, div, eq, gt, mul, sub } from 'biggystring'
+import { add, div, eq, gt, lt, max, mul, sub } from 'biggystring'
 import {
   asMaybeInsufficientFundsError,
   EdgeAssetActionType,
@@ -833,3 +833,39 @@ export const denominationToNative = (
   )
   return mul(denominatedAmount, multiplier)
 }
+
+/**
+ * True if paying the requested amount covers the deposit an order asks for.
+ * The order may only ask for more by what rounding the request adds: less than
+ * one unit of the eighth decimal, or of a float's 15th digit.
+ */
+export const coversDeposit = (
+  wallet: EdgeCurrencyWallet,
+  tokenId: EdgeTokenId,
+  orderNativeAmount: string,
+  requestNativeAmount: string
+): boolean => {
+  const shortfall = sub(orderNativeAmount, requestNativeAmount)
+  if (!gt(shortfall, '0')) return true
+  const rounding = max(
+    denominationToNative(wallet, '0.00000001', tokenId),
+    mul(requestNativeAmount, '0.000000000000001')
+  )
+  return lt(shortfall, rounding)
+}
+
+/**
+ * True if the deposit an order asks for is the one the user requested. An
+ * order for up to 0.1% less still counts, but the request must cover it.
+ */
+export const isRequestedDeposit = (
+  wallet: EdgeCurrencyWallet,
+  tokenId: EdgeTokenId,
+  orderNativeAmount: string,
+  requestNativeAmount: string
+): boolean =>
+  coversDeposit(wallet, tokenId, orderNativeAmount, requestNativeAmount) &&
+  !gt(
+    sub(requestNativeAmount, orderNativeAmount),
+    mul(requestNativeAmount, '0.001')
+  )

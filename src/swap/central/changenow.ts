@@ -41,6 +41,7 @@ import {
   getChainAndTokenCodes,
   getMaxSwappable,
   InvalidTokenIds,
+  isRequestedDeposit,
   makeSwapPluginQuote,
   mapToRecord,
   SwapOrder
@@ -209,6 +210,9 @@ export function makeChangeNowPlugin(
       SPECIAL_MAINNET_CASES
     )
 
+    // True once a request to create an order succeeds:
+    let hasOrder = false
+
     const currencyString = `fromCurrency=${changenowCodes.fromCurrencyCode}&toCurrency=${changenowCodes.toCurrencyCode}&fromNetwork=${changenowCodes.fromMainnetCode}&toNetwork=${changenowCodes.toMainnetCode}`
 
     async function createOrder(
@@ -250,7 +254,9 @@ export function makeChangeNowPlugin(
         body: JSON.stringify(orderBody),
         headers
       })
-      const order = asOrder(await readReply(orderResponse, request))
+      const orderReply = await readReply(orderResponse, request)
+      hasOrder = true
+      const order = asOrder(orderReply)
 
       return { ...order, validUntil }
     }
@@ -292,12 +298,32 @@ export function makeChangeNowPlugin(
       }
 
       const {
+        fromAmount,
         toAmount,
         payinAddress,
         payinExtraId,
         id,
         validUntil
       } = await createOrder(flow, true, largeDenomAmount)
+
+      const orderNativeAmount = denominationToNative(
+        request.fromWallet,
+        fromAmount.toString(),
+        request.fromTokenId
+      )
+      if (
+        !isRequestedDeposit(
+          request.fromWallet,
+          request.fromTokenId,
+          orderNativeAmount,
+          nativeAmount
+        )
+      ) {
+        log.warn(
+          `ChangeNOW order ${id} takes ${orderNativeAmount}, not the requested ${nativeAmount}`
+        )
+        throw new SwapCurrencyError(swapInfo, request)
+      }
 
       const toNativeAmount = denominationToNative(
         request.toWallet,
@@ -448,6 +474,9 @@ export function makeChangeNowPlugin(
       try {
         return await swapSell('fixed-rate')
       } catch (e) {
+        // Falling back is for pairs without a fixed rate. A bad fixed order
+        // must not lead to a second, floating one:
+        if (hasOrder) throw e
         try {
           return await swapSell('standard')
         } catch (e2) {

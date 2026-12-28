@@ -2,6 +2,7 @@ import { assert } from 'chai'
 import {
   EdgeCorePluginOptions,
   EdgeCurrencyWallet,
+  EdgeSpendInfo,
   EdgeSwapRequest,
   EdgeToken,
   SwapAboveLimitError
@@ -34,6 +35,9 @@ const makeFakeWallet = (
     currencyInfo,
     async getAddresses() {
       return [{ addressType: 'publicAddress', publicAddress: '0x1234' }]
+    },
+    async makeSpend(spendInfo: EdgeSpendInfo) {
+      throw new Error(`spends ${spendInfo.spendTargets[0].nativeAmount ?? ''}`)
     },
     currencyConfig: {
       // `SwapCurrencyError` reads the pluginId through here.
@@ -193,6 +197,70 @@ describe('LetsExchange limits', function () {
       )
     assert.equal(error.name, 'SwapAboveLimitError')
     assert.equal(error.nativeMax, '50000000000000000')
+  })
+})
+
+describe('LetsExchange orders', function () {
+  /** Requests a quote from 0.1 ETH, for an order that asks for `deposit`. */
+  const requestDeposit = async (
+    deposit: string,
+    quoteFor: 'from' | 'to' = 'from'
+  ): Promise<Error> => {
+    const coins = [
+      { code: 'ETH', networks: [{ code: 'ETH', contract_address: null }] },
+      { code: 'HYPE', networks: [{ code: 'HYPEEVM', contract_address: null }] }
+    ]
+    const info = { min_amount: '0.01', max_amount: '0', amount: '1' }
+    const order = {
+      transaction_id: 'order',
+      deposit_amount: deposit,
+      deposit: '0x5678',
+      withdrawal_amount: '6'
+    }
+    const plugin = makeLetsExchangePlugin(({
+      io: {
+        fetchCors: async (uri: string) => ({
+          ok: true,
+          status: 200,
+          json: async () =>
+            uri.endsWith('/v2/coins')
+              ? coins
+              : /\/info(-revert)?$/.test(uri)
+              ? info
+              : order
+        })
+      },
+      initOptions: { apiKey: 'test-key' },
+      log: Object.assign(() => {}, { warn() {} })
+    } as unknown) as EdgeCorePluginOptions)
+
+    const request = makeRequest(null)
+    return await plugin
+      .fetchSwapQuote({ ...request, quoteFor }, undefined, { infoPayload: {} })
+      .then(
+        () => assert.fail('expected an error'),
+        (error: Error) => error
+      )
+  }
+
+  it('refuses an order for another amount', async function () {
+    // An order that asks for even slightly more would be paid short:
+    for (const deposit of ['0.2', '0.10005', '0.10000001', '0.05']) {
+      const error = await requestDeposit(deposit)
+      assert.equal(error.name, 'SwapCurrencyError')
+    }
+  })
+
+  it('never spends more than the requested amount', async function () {
+    const roundedUp = await requestDeposit('0.100000009')
+    assert.equal(roundedUp.message, 'spends 100000000000000000')
+    const roundedDown = await requestDeposit('0.09999999')
+    assert.equal(roundedDown.message, 'spends 99999990000000000')
+  })
+
+  it('takes the deposit of an order for an amount to receive', async function () {
+    const error = await requestDeposit('0.2', 'to')
+    assert.equal(error.message, 'spends 200000000000000000')
   })
 })
 

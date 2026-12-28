@@ -9,7 +9,11 @@ import {
 import { describe, it } from 'mocha'
 
 import { EdgeSwapRequestPlugin } from '../src/swap/types'
-import { getSwapNetworkFee, quoteFullBalance } from '../src/util/swapHelpers'
+import {
+  getSwapNetworkFee,
+  isRequestedDeposit,
+  quoteFullBalance
+} from '../src/util/swapHelpers'
 
 const wallet = ({
   currencyInfo: { currencyCode: 'HYPE' },
@@ -22,6 +26,58 @@ const wallet = ({
 
 const makeTx = (tx: Partial<EdgeTransaction>): EdgeTransaction =>
   (({ networkFee: '0', networkFees: [], ...tx } as unknown) as EdgeTransaction)
+
+describe(`isRequestedDeposit`, function () {
+  const makeWallet = (multiplier: string): EdgeCurrencyWallet => {
+    const currencyInfo = {
+      currencyCode: 'TEST',
+      denominations: [{ name: 'TEST', multiplier }]
+    }
+    return ({
+      currencyInfo,
+      currencyConfig: { currencyInfo, allTokens: {} }
+    } as unknown) as EdgeCurrencyWallet
+  }
+
+  it('accepts up to 0.1% less, but nothing more', function () {
+    const wallet = makeWallet('100000000')
+    const cases: Array<[string, boolean]> = [
+      ['100000000', true],
+      ['100000001', false],
+      ['100100000', false],
+      ['99900000', true],
+      ['99899999', false],
+      ['0', false]
+    ]
+    for (const [orderNativeAmount, expected] of cases) {
+      assert.equal(
+        isRequestedDeposit(wallet, null, orderNativeAmount, '100000000'),
+        expected,
+        orderNativeAmount
+      )
+    }
+  })
+
+  it('accepts more only by what rounding adds', function () {
+    const wallet = makeWallet('1000000000000000000')
+    const cases: Array<[string, string, boolean]> = [
+      // Rounded up at the eighth decimal:
+      ['10000010000000000', '10000005500000000', true],
+      ['10000015499999999', '10000005500000000', true],
+      ['10000015500000000', '10000005500000000', false],
+      // An amount with more digits than a float holds:
+      ['1234567890123456800000000000', '1234567890123456789000000000', true],
+      ['1234567890125000000000000000', '1234567890123456789000000000', false]
+    ]
+    for (const [order, request, expected] of cases) {
+      assert.equal(
+        isRequestedDeposit(wallet, null, order, request),
+        expected,
+        order
+      )
+    }
+  })
+})
 
 describe(`getSwapNetworkFee`, function () {
   it('totals parent currency fees', function () {

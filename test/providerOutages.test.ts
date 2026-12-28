@@ -382,6 +382,93 @@ describe('provider outages', function () {
     assert.equal((above as SwapAboveLimitError).nativeMax, '6543')
   })
 
+  it('ChangeNow refuses an order for another amount', async function () {
+    let orders = 0
+    const requestDeposit = async (
+      fromAmount: number,
+      warnings: unknown[][] = []
+    ): Promise<Error> =>
+      await requestQuote(
+        PROVIDERS.ChangeNow,
+        200,
+        JSON.stringify({
+          id: 'order',
+          fromAmount,
+          toAmount: 6,
+          payinAddress: '0x5678'
+        }),
+        uri => {
+          if (uri.includes('/range')) {
+            return { status: 200, text: '{"minAmount":0.001,"maxAmount":null}' }
+          }
+          if (uri.includes('/estimated-amount')) {
+            return { status: 200, text: '{"rateId":null,"validUntil":null}' }
+          }
+          if (uri.endsWith('/exchange')) ++orders
+        },
+        { warnings }
+      )
+
+    // The request is for 0.01 BTC:
+    const warnings: unknown[][] = []
+    const changed = await requestDeposit(0.02, warnings)
+    assert.equal(changed.name, 'SwapCurrencyError')
+    assert.include(
+      String(warnings[0][0]),
+      'takes 2000000, not the requested 1000000'
+    )
+    // The refused order must not lead to a second, floating one:
+    assert.equal(orders, 1)
+
+    const slightlyMore = await requestDeposit(0.01000001)
+    assert.equal(slightlyMore.name, 'SwapCurrencyError')
+    const same = await requestDeposit(0.01)
+    assert.equal(same.message, 'spends 1000000')
+  })
+
+  it('ChangeNow makes no second order after an unreadable one', async function () {
+    let orders = 0
+    const error = await requestQuote(
+      PROVIDERS.ChangeNow,
+      200,
+      '{"id":"order"}',
+      uri => {
+        if (uri.includes('/range')) {
+          return { status: 200, text: '{"minAmount":0.001,"maxAmount":null}' }
+        }
+        if (uri.includes('/estimated-amount')) {
+          return { status: 200, text: '{"rateId":null,"validUntil":null}' }
+        }
+        if (uri.endsWith('/exchange')) ++orders
+      }
+    )
+    assert.equal(error.name, 'TypeError')
+    assert.equal(orders, 1)
+  })
+
+  it('ChangeNow tries floating rates when no fixed order was made', async function () {
+    let orders = 0
+    const error = await requestQuote(
+      PROVIDERS.ChangeNow,
+      200,
+      '{"id":"order","fromAmount":0.01,"toAmount":6,"payinAddress":"0x5678"}',
+      uri => {
+        if (uri.includes('/range')) {
+          return { status: 200, text: '{"minAmount":0.001,"maxAmount":null}' }
+        }
+        if (uri.includes('/estimated-amount')) {
+          return { status: 200, text: '{"rateId":null,"validUntil":null}' }
+        }
+        // ChangeNOW refuses the fixed order, and accepts the floating one:
+        if (uri.endsWith('/exchange') && ++orders === 1) {
+          return { status: 400, text: '{"error":"pair_is_inactive"}' }
+        }
+      }
+    )
+    assert.equal(error.message, 'spends 1000000')
+    assert.equal(orders, 2)
+  })
+
   it('SideShift refuses an order for another amount', async function () {
     const requestDeposit = async (
       depositAmount: string,
@@ -407,6 +494,8 @@ describe('provider outages', function () {
     assert.equal(changed.name, 'SwapCurrencyError')
     assert.include(warnings[0][0], 'takes 2000000, not the requested 1000000')
 
+    const slightlyMore = await requestDeposit('0.01000001')
+    assert.equal(slightlyMore.name, 'SwapCurrencyError')
     const same = await requestDeposit('0.01000000')
     assert.equal(same.message, 'spends 1000000')
 

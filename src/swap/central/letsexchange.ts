@@ -1,4 +1,4 @@
-import { gt, lt } from 'biggystring'
+import { gt, lt, min } from 'biggystring'
 import {
   asArray,
   asEither,
@@ -30,6 +30,7 @@ import {
   getChainAndTokenCodes,
   getMaxSwappable,
   InvalidTokenIds,
+  isRequestedDeposit,
   makeSwapPluginQuote,
   mapToRecord,
   SwapOrder
@@ -337,8 +338,27 @@ export function makeLetsExchangePlugin(
       quoteInfo.withdrawal_amount,
       request.toTokenId
     )
-    const fromNativeAmount = rawFromNativeAmount.split('.')[0]
+    let fromNativeAmount = rawFromNativeAmount.split('.')[0]
     const toNativeAmount = rawToNativeAmount.split('.')[0]
+
+    // The wallet pays the amount in the reply, so it must be the requested one:
+    if (!reverseQuote) {
+      if (
+        !isRequestedDeposit(
+          request.fromWallet,
+          request.fromTokenId,
+          fromNativeAmount,
+          request.nativeAmount
+        )
+      ) {
+        log.warn(
+          `LetsExchange order ${quoteInfo.transaction_id} takes ${fromNativeAmount}, not the requested ${request.nativeAmount}`
+        )
+        throw new SwapCurrencyError(swapInfo, request)
+      }
+      // Rounding must not spend more than the user entered:
+      fromNativeAmount = min(fromNativeAmount, request.nativeAmount)
+    }
 
     const memos: EdgeMemo[] =
       quoteInfo.deposit_extra_id == null

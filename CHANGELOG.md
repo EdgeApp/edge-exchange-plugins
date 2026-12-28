@@ -12,6 +12,7 @@
 - fixed: Asset list outages no longer report swap pairs as unsupported
 - fixed: (ChangeNOW, MoonPay Trade, SideShift) Report provider failures instead of unsupported pairs
 - fixed: (Exolix) Check the maximum swap amount before creating an order
+- fixed: (ChangeNOW, LetsExchange, SideShift) Refuse orders that ask for a different deposit than requested
 
 ## 2.57.1 (2026-09-29)
 
