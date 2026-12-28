@@ -1,8 +1,8 @@
 import { assert } from 'chai'
-import { describe, it } from 'mocha'
+import { afterEach, beforeEach, describe, it } from 'mocha'
 
 import { scaleNativeAmount } from '../src/swap/defi/bridgeless'
-import { makeQueryParams } from '../src/util/utils'
+import { makeQueryParams, promiseWithTimeout } from '../src/util/utils'
 
 describe(`makeQueryParams`, function () {
   it('simple query params', function () {
@@ -16,6 +16,41 @@ describe(`makeQueryParams`, function () {
       queryString,
       'stringKey=value1&numberKey=100&nullKey&boolKey=false&amount=1'
     )
+  })
+})
+
+describe('promiseWithTimeout', function () {
+  const { clearTimeout: originalClear } = global
+  let cleared = 0
+
+  beforeEach(function () {
+    cleared = 0
+    global.clearTimeout = timer => {
+      ++cleared
+      originalClear(timer)
+    }
+  })
+
+  afterEach(function () {
+    global.clearTimeout = originalClear
+  })
+
+  it('stops its timer once the promise settles', async function () {
+    assert.equal(await promiseWithTimeout(Promise.resolve('done')), 'done')
+    assert.equal(cleared, 1)
+
+    const error = await promiseWithTimeout(
+      Promise.reject(new Error('failed'))
+    ).catch((error: unknown) => error)
+    assert.equal(String(error), 'Error: failed')
+    assert.equal(cleared, 2)
+  })
+
+  it('rejects at the timeout', async function () {
+    const error = await promiseWithTimeout(new Promise(() => {}), 1).catch(
+      (error: unknown) => error
+    )
+    assert.equal(String(error), 'Error: PROMISE_TIMEOUT')
   })
 })
 

@@ -24,8 +24,14 @@ export const promiseWithTimeout = async <T>(
   timeoutMs: number = 5000
 ): Promise<T> => {
   return await new Promise((resolve, reject) => {
-    promise.then(v => resolve(v)).catch(e => reject(e))
-    setTimeout(() => reject(new Error('PROMISE_TIMEOUT')), timeoutMs)
+    const timer = setTimeout(
+      () => reject(new Error('PROMISE_TIMEOUT')),
+      timeoutMs
+    )
+    promise
+      .finally(() => clearTimeout(timer))
+      .then(resolve)
+      .catch(reject)
   })
 }
 
