@@ -162,16 +162,27 @@ describe(`rango failed quotes`, function () {
       brokenBodyStatus?: number
       /** Fails this swap request, counted from 1, with a status or an error. */
       failedCall?: { call: number; status?: number }
+      /** The Rango server list the info server sends. */
+      rangoServers?: string[]
+      /** Collects the swap requests. */
+      swapUris?: string[]
     } = {}
   ): Promise<Error & { nativeMin?: string }> => {
     const {
       hasRate = true,
       nativeAmount = REQUEST_NATIVE_AMOUNT,
       brokenBodyStatus,
-      failedCall
+      failedCall,
+      rangoServers,
+      swapUris = []
     } = opts
     let swapCalls = 0
     const fetch: EdgeFetchFunction = async uri => {
+      if (uri.includes('exchangeInfo') && rangoServers != null) {
+        const plugins = { rango: { rangoServers } }
+        return makeFakeResponse(200, { swap: { plugins } })
+      }
+      if (uri.includes('basic/swap')) swapUris.push(uri)
       if (uri.includes('basic/swap') && brokenBodyStatus != null) {
         // The wording of node-fetch, which quotes the whole URL:
         const fail = async (): Promise<never> => {
@@ -269,6 +280,17 @@ describe(`rango failed quotes`, function () {
       error: 'Your input amount might be too low!'
     }))
     assert.equal(tooLow.name, 'SwapBelowLimitError')
+  })
+
+  it('keeps the server list of one instance out of the next', async function () {
+    const swapUris: string[] = []
+    const rangoServers = ['https://rango.example']
+    await quoteError(() => noRoute, { hasRate: false, rangoServers, swapUris })
+    await quoteError(() => noRoute, { hasRate: false, swapUris })
+    assert.deepEqual(
+      swapUris.map(uri => new URL(uri).origin),
+      ['https://rango.example', 'https://api.rango.exchange']
+    )
   })
 
   it('reports no minimum when a search request fails', async function () {

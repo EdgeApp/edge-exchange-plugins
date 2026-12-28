@@ -448,12 +448,11 @@ const asSwapResponse = asObject({
 
 type ExchangeInfo = ReturnType<typeof asExchangeInfo>
 
-let exchangeInfo: ExchangeInfo | undefined
-let exchangeInfoLastUpdate = 0
-
 export function makeRangoPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
   const { io, log } = opts
   const { fetchCors = io.fetch } = io
+  let exchangeInfo: ExchangeInfo | undefined
+  let exchangeInfoLastUpdate = 0
   const { appId, rangoApiKey, referrerAddress, referrerFee } = asInitOptions(
     opts.initOptions
   )
