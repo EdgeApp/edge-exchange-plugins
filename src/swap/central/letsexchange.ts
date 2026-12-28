@@ -325,7 +325,6 @@ export function makeLetsExchangePlugin(
       }
     })
 
-    log('sendReply', sendReply)
     const quoteInfo = asQuoteInfo(sendReply)
 
     const rawFromNativeAmount = denominationToNative(
@@ -386,8 +385,6 @@ export function makeLetsExchangePlugin(
         refundAddress: fromAddress
       }
     }
-
-    log('spendInfo', spendInfo)
 
     return {
       request,
