@@ -611,9 +611,13 @@ export function makeRangoPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     }
 
     const swapResponseJson = await hideErrorQuery(swapResponse.json())
-    log(`Rango swap response:`, swapResponseJson)
     const swap = asSwapResponse(swapResponseJson)
     const { route, tx } = swap
+    log(
+      `Rango swap response: ${swap.resultType}, request ${
+        swap.requestId ?? 'unknown'
+      }, tx ${tx?.type ?? 'none'}, output ${route?.outputAmount ?? 'none'}`
+    )
 
     if (swap.resultType !== 'OK') {
       const noExchangeError = new Error(
@@ -996,7 +1000,6 @@ export function makeRangoPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       }
       case 'COSMOS': {
         const cosmosTransaction = asCosmosTransaction(tx)
-        log(`COSMOS transaction:`, cosmosTransaction)
         if (cosmosTransaction.data == null) {
           throw new SwapCurrencyError(swapInfo, request)
         }
