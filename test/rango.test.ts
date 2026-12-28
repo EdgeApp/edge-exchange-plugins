@@ -144,8 +144,11 @@ describe(`rango failed quotes`, function () {
   const SEED_NATIVE_AMOUNT = '30000000000000'
   const REQUEST_NATIVE_AMOUNT = '431560000000000'
 
+  const warnings: string[] = []
   const log = (Object.assign(() => undefined, {
-    warn: () => undefined,
+    warn: (...args: unknown[]) => {
+      warnings.push(args.map(String).join(' '))
+    },
     error: () => undefined
   }) as unknown) as EdgeLog
 
@@ -157,13 +160,17 @@ describe(`rango failed quotes`, function () {
       nativeAmount?: string
       /** Replies with this status and a body that fails to load. */
       brokenBodyStatus?: number
+      /** Fails this swap request, counted from 1, with a status or an error. */
+      failedCall?: { call: number; status?: number }
     } = {}
   ): Promise<Error & { nativeMin?: string }> => {
     const {
       hasRate = true,
       nativeAmount = REQUEST_NATIVE_AMOUNT,
-      brokenBodyStatus
+      brokenBodyStatus,
+      failedCall
     } = opts
+    let swapCalls = 0
     const fetch: EdgeFetchFunction = async uri => {
       if (uri.includes('basic/swap') && brokenBodyStatus != null) {
         // The wording of node-fetch, which quotes the whole URL:
@@ -174,6 +181,10 @@ describe(`rango failed quotes`, function () {
         return { ...response, json: fail, text: fail }
       }
       if (uri.includes('basic/swap')) {
+        if (++swapCalls === failedCall?.call) {
+          if (failedCall.status == null) throw new Error('Network failed')
+          return makeFakeResponse(failedCall.status, {})
+        }
         const amount = new URL(uri).searchParams.get('amount') ?? ''
         return makeFakeResponse(200, reply(amount))
       }
@@ -258,6 +269,27 @@ describe(`rango failed quotes`, function () {
       error: 'Your input amount might be too low!'
     }))
     assert.equal(tooLow.name, 'SwapBelowLimitError')
+  })
+
+  it('reports no minimum when a search request fails', async function () {
+    const min = '10000000000000'
+    // The first call is the quote, and the search bisects from the third on:
+    for (const status of [429, undefined]) {
+      warnings.length = 0
+      const error = await quoteError(
+        amount => (gte(amount, min) ? routeOk : noRoute),
+        { nativeAmount: '1000000000000', failedCall: { call: 4, status } }
+      )
+      assert.match(error.message, /Rango could not proceed/)
+      assert.deepEqual(
+        warnings.filter(line => line.includes('minimum search')),
+        [
+          `Rango minimum search stopped: ${
+            status == null ? 'Network failed' : 'HTTP 429'
+          }`
+        ]
+      )
+    }
   })
 
   it('keeps the API key out of a body error', async function () {

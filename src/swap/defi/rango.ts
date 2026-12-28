@@ -36,6 +36,7 @@ import {
 } from '../../util/swapHelpers'
 import {
   convertRequest,
+  errorMessage,
   fetchInfo,
   fetchRatesV3,
   fetchWaterfall,
@@ -642,10 +643,20 @@ export function makeRangoPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
           const searchWallet = fromWallet
           const searchTokenId = request.fromTokenId
 
+          // A failed request says nothing about the amount, so the first one
+          // ends the search and leaves the minimum unknown:
+          let probeFailed = false
+          const failProbe = (reason: string): boolean => {
+            probeFailed = true
+            log.warn(`Rango minimum search stopped: ${reason}`)
+            return false
+          }
+
           // Create a quote tester function that varies the from amount
           const quoteTester = async (
             testNativeAmount: string
           ): Promise<boolean> => {
+            if (probeFailed) return false
             try {
               const testSwapParameters = {
                 ...swapParameters,
@@ -660,13 +671,13 @@ export function makeRangoPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
               )
 
               if (testResponse.ok) {
-                const testJson = await testResponse.json()
+                const testJson = await hideErrorQuery(testResponse.json())
                 const testSwap = asSwapResponse(testJson)
                 return testSwap.resultType === 'OK'
               }
-              return false
-            } catch (e) {
-              return false
+              return failProbe(`HTTP ${testResponse.status}`)
+            } catch (error: unknown) {
+              return failProbe(errorMessage(error))
             }
           }
 
@@ -749,7 +760,7 @@ export function makeRangoPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
                   quoteTester
                 })
 
-          if (foundMinimum != null) {
+          if (foundMinimum != null && !probeFailed) {
             // A working amount at or below this request means something other
             // than the minimum stopped it, such as a maximum:
             if (lt(nativeAmount, foundMinimum)) {
@@ -762,8 +773,10 @@ export function makeRangoPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
             throw new SwapBelowLimitError(swapInfo, undefined, fromTo)
           }
 
-          // The search needs a rate to run, so without one nothing is known:
-          if (startingNativeAmount == null) throw noExchangeError
+          // Without a rate or a complete search, nothing is known:
+          if (startingNativeAmount == null || probeFailed) {
+            throw noExchangeError
+          }
 
           // No amount works, so the limit is not what stopped this swap:
           throw new SwapCurrencyError(swapInfo, request)
