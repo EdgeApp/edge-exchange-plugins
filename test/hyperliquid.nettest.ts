@@ -6,7 +6,8 @@
  * Services: LI.FI (`li.quest`), MoonPay Trade, SideShift, ChangeNOW, Exolix,
  *   Swapter
  * Env vars: MPTRADE_API_KEY (its cases are skipped without it)
- * Catalog: "LI.FI lists HyperCore's perp and spot USDC on one chain"
+ * Catalog: "LI.FI lists HyperCore's perp and spot USDC on one chain", "LI.FI
+ *   names a separate call target and decimal gas out of HyperEVM"
  */
 import { assert } from 'chai'
 import {
@@ -14,7 +15,8 @@ import {
   EdgeCurrencyWallet,
   EdgeSpendInfo,
   EdgeSwapQuote,
-  EdgeTransaction
+  EdgeTransaction,
+  SwapBelowLimitError
 } from 'edge-core-js/types'
 import { describe, it } from 'mocha'
 import fetch from 'node-fetch'
@@ -28,6 +30,8 @@ import { makeLifiPlugin } from '../src/swap/defi/lifi'
 
 /** A public address that holds spot USDC. Nothing here can spend from it. */
 const ADDRESS = '0x0b0901e9cef9eaed5753519177e3c7cfd0ef96ef'
+/** LI.FI only quotes a HyperEVM sender that holds the HYPE, as this one does. */
+const BURN_ADDRESS = '0x000000000000000000000000000000000000dEaD'
 const ARBITRUM_USDC = 'af88d065e77c8cc2239327c5edb3a432268e5831'
 const HYPERCORE_USDC = '6d1e7cde53ba9467b783cb7c530ce054'
 
@@ -36,7 +40,8 @@ const makeWallet = (
   evmChainId: number | undefined,
   usdcTokenId: string,
   usdcMultiplier: string,
-  spends: EdgeSpendInfo[] = []
+  spends: EdgeSpendInfo[] = [],
+  publicAddress: string = ADDRESS
 ): EdgeCurrencyWallet => {
   const currencyInfo = {
     pluginId,
@@ -60,7 +65,7 @@ const makeWallet = (
       }
     },
     async getAddresses() {
-      return [{ addressType: 'publicAddress', publicAddress: ADDRESS }]
+      return [{ addressType: 'publicAddress', publicAddress }]
     },
     async makeSpend(spendInfo: EdgeSpendInfo) {
       spends.push(spendInfo)
@@ -87,10 +92,14 @@ const makeOpts = (initOptions: object): EdgeCorePluginOptions =>
 describe('Hyperliquid swap providers', function () {
   this.timeout(60000)
 
-  /** Quotes 20 USDC, and returns the spends the wallet was asked to build. */
+  /**
+   * Quotes 20 USDC by default, and returns the spends the wallet was asked to
+   * build.
+   */
   const quoteUsdc = async (
     provider: 'lifi' | 'mptrade',
-    fromHyperCore: boolean
+    fromHyperCore: boolean,
+    nativeAmount: string = fromHyperCore ? '2000000000' : '20000000'
   ): Promise<{ quote: EdgeSwapQuote; spends: EdgeSpendInfo[] }> => {
     const spends: EdgeSpendInfo[] = []
     const core = makeWallet(
@@ -119,7 +128,7 @@ describe('Hyperliquid swap providers', function () {
         fromTokenId: fromHyperCore ? HYPERCORE_USDC : ARBITRUM_USDC,
         toWallet: fromHyperCore ? arbitrum : core,
         toTokenId: fromHyperCore ? ARBITRUM_USDC : HYPERCORE_USDC,
-        nativeAmount: fromHyperCore ? '2000000000' : '20000000',
+        nativeAmount,
         quoteFor: 'from'
       },
       undefined,
@@ -159,6 +168,56 @@ describe('Hyperliquid swap providers', function () {
       assertUsdcPayout(quote, 1e8)
     })
   }
+
+  it('LI.FI moves HYPE from HyperEVM to HyperCore', async function () {
+    const spends: EdgeSpendInfo[] = []
+    await makeLifiPlugin(makeOpts({})).fetchSwapQuote(
+      {
+        fromWallet: makeWallet(
+          'hyperevm',
+          999,
+          'usdc',
+          '1000000',
+          spends,
+          BURN_ADDRESS
+        ),
+        fromTokenId: null,
+        toWallet: makeWallet(
+          'hypercore',
+          undefined,
+          HYPERCORE_USDC,
+          '100000000',
+          [],
+          BURN_ADDRESS
+        ),
+        toTokenId: null,
+        nativeAmount: '10000000000000000',
+        quoteFor: 'from'
+      },
+      undefined,
+      { infoPayload: {} }
+    )
+    // HyperEVM credits HyperCore for HYPE sent to this system address:
+    assert.deepEqual(spends[0].spendTargets, [
+      {
+        nativeAmount: '10000000000000000',
+        publicAddress: '0x2222222222222222222222222222222222222222'
+      }
+    ])
+    // This transfer uses about 46000 gas, at a price of at most a few gwei:
+    const { gasLimit, gasPrice } = spends[0].customNetworkFee ?? {}
+    assert.isBelow(Number(gasLimit), 200000)
+    assert.isBelow(Number(gasPrice), 100)
+  })
+
+  it('LI.FI names the minimum for an amount that is too low', async function () {
+    const error = await quoteUsdc('lifi', true, '100000').then(
+      () => assert.fail('expected an error'),
+      (error: SwapBelowLimitError) => error
+    )
+    assert.equal(error.name, 'SwapBelowLimitError')
+    assert.isAbove(Number(error.nativeMin), 100000)
+  })
 
   it('LI.FI refuses the status of an unknown task', async function () {
     const response = await fetch(
@@ -209,6 +268,33 @@ describe('Hyperliquid swap providers', function () {
       row => row.ticker === 'hype' && row.network === network
     )
     assert.isNull(hype.tokenContract)
+  })
+
+  it('SideShift quotes native HYPE both ways', async function () {
+    const hype = `hype-${sideshift.get('hyperevm') ?? ''}`
+    for (const pair of [`btc-bitcoin/${hype}`, `${hype}/btc-bitcoin`]) {
+      const response = await fetch(`https://sideshift.ai/api/v2/pair/${pair}`)
+      assert.equal(response.status, 200)
+      const { min, rate } = await response.json()
+      assert.isAbove(Number(min), 0)
+      assert.isAbove(Number(rate), 0)
+    }
+  })
+
+  it('ChangeNOW has a range for native HYPE both ways', async function () {
+    const network = changenow.get('hyperevm') ?? ''
+    for (const pair of [
+      `fromCurrency=btc&fromNetwork=btc&toCurrency=hype&toNetwork=${network}`,
+      `fromCurrency=hype&fromNetwork=${network}&toCurrency=btc&toNetwork=btc`
+    ]) {
+      // Fixed rates need an API key, but the floating range does not:
+      const response = await fetch(
+        `https://api.changenow.io/v2/exchange/range?flow=standard&${pair}`
+      )
+      assert.equal(response.status, 200)
+      const { minAmount } = await response.json()
+      assert.isAbove(minAmount, 0)
+    }
   })
 
   it('Exolix lists HYPE on HyperCore', async function () {

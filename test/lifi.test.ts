@@ -1203,14 +1203,23 @@ describe('lifi Solana', function () {
 describe('LI.FI transaction routes', function () {
   const requestRoute = async (
     estimate: { [key: string]: unknown },
-    request: Partial<EdgeSwapRequest> = {}
-  ): Promise<{ error: unknown; priced: number; warnings: string[] }> => {
+    request: Partial<EdgeSwapRequest> = {},
+    transactionRequest: { [key: string]: unknown } = {}
+  ): Promise<{
+    error: unknown
+    priced: number
+    spends: EdgeSpendInfo[]
+    warnings: string[]
+  }> => {
+    const spends: EdgeSpendInfo[] = []
     const warnings: string[] = []
     let priced = 0
     const error = await quoteMessageRoute([], undefined, {
       fromWallet: arbitrumWallet,
-      makeSpend: ({ assetAction, savedAction }) => {
+      makeSpend: spendInfo => {
         ++priced
+        spends.push(spendInfo)
+        const { assetAction, savedAction } = spendInfo
         return { assetAction, savedAction }
       },
       request: { toWallet: hyperCoreWallet, fromTokenId: null, ...request },
@@ -1231,11 +1240,13 @@ describe('LI.FI transaction routes', function () {
         transactionRequest: {
           data: '0x00',
           to: ARBITRUM_USDC,
-          value: '0x00',
+          // A token route sends no native value:
+          value: request.fromTokenId == null ? '0x59682f00' : '0x00',
           from: WALLET_ADDRESS,
           chainId: 42161,
           gasPrice: '0x3b9aca00',
-          gasLimit: '0x5208'
+          gasLimit: '0x5208',
+          ...transactionRequest
         }
       },
       warnings
@@ -1243,7 +1254,7 @@ describe('LI.FI transaction routes', function () {
       () => undefined,
       (error: unknown) => error
     )
-    return { error, priced, warnings }
+    return { error, priced, spends, warnings }
   }
 
   it('spends the requested amount', async function () {
@@ -1262,12 +1273,86 @@ describe('LI.FI transaction routes', function () {
     }
   })
 
-  it('refuses a quote without an approval address', async function () {
-    const { error, warnings } = await requestRoute({
-      approvalAddress: undefined
-    })
+  it('refuses a token quote without an approval address', async function () {
+    const { error, warnings } = await requestRoute(
+      { approvalAddress: undefined },
+      { fromTokenId: 'usdc' }
+    )
     assert.equal((error as Error).name, 'SwapCurrencyError')
     assert.deepEqual(warnings, ['LI.FI: no approval address in quote step-id'])
+  })
+
+  it('needs no approval address to send the native asset', async function () {
+    const { error, priced } = await requestRoute({ approvalAddress: undefined })
+    assert.isUndefined(error)
+    assert.equal(priced, 1)
+  })
+
+  it('sends to the call target, not the approval address', async function () {
+    // A HyperEVM transfer to HyperCore names two different contracts:
+    const { error, spends } = await requestRoute(
+      { approvalAddress: '0x6b9e773128f453f5c2c60935ee2de2cbc5390a24' },
+      {},
+      { data: '0x', to: '0x2222222222222222222222222222222222222222' }
+    )
+    assert.isUndefined(error)
+    assert.deepEqual(spends[0].spendTargets, [
+      {
+        nativeAmount: '1500000000',
+        publicAddress: '0x2222222222222222222222222222222222222222'
+      }
+    ])
+  })
+
+  it('refuses a call that needs another native value', async function () {
+    const cases: Array<[string | null, string]> = [
+      [null, '0x59682f01'],
+      [null, '0'],
+      ['usdc', '0x01']
+    ]
+    for (const [fromTokenId, value] of cases) {
+      const { error, priced, warnings } = await requestRoute(
+        {},
+        { fromTokenId },
+        { value }
+      )
+      assert.equal((error as Error).name, 'SwapCurrencyError')
+      assert.equal(priced, 0)
+      assert.deepEqual(warnings, [])
+    }
+    const decimal = await requestRoute({}, {}, { value: '1500000000' })
+    assert.isUndefined(decimal.error)
+  })
+
+  it('approves the approval address to take a token', async function () {
+    const spender = '6b9e773128f453f5c2c60935ee2de2cbc5390a24'
+    const { error, spends } = await requestRoute(
+      { approvalAddress: `0x${spender}` },
+      { fromTokenId: 'usdc' },
+      { to: '0x2222222222222222222222222222222222222222' }
+    )
+    assert.isUndefined(error)
+    const approval = spends[0]
+    assert.equal(approval.spendTargets[0].publicAddress, ARBITRUM_USDC)
+    assert.include(approval.memos?.[0].value.toLowerCase(), spender)
+    assert.equal(
+      spends[spends.length - 1].spendTargets[0].publicAddress,
+      '0x2222222222222222222222222222222222222222'
+    )
+  })
+
+  it('reads hex and decimal gas values alike', async function () {
+    const hex = await requestRoute({})
+    const decimal = await requestRoute(
+      {},
+      {},
+      { gasPrice: '1000000000', gasLimit: '21000' }
+    )
+    assert.equal(hex.spends[0].customNetworkFee?.gasLimit, '29400')
+    assert.deepEqual(
+      decimal.spends[0].customNetworkFee,
+      hex.spends[0].customNetworkFee
+    )
   })
 
   it('tells the native asset from a token with its ticker', async function () {

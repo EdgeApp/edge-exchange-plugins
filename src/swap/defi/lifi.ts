@@ -1,4 +1,16 @@
-import { ceil, div, eq, floor, gt, gte, lt, mul, round, sub } from 'biggystring'
+import {
+  add,
+  ceil,
+  div,
+  eq,
+  floor,
+  gt,
+  gte,
+  lt,
+  mul,
+  round,
+  sub
+} from 'biggystring'
 import {
   asArray,
   asJSON,
@@ -50,7 +62,6 @@ import {
   fetchInfo,
   fetchWaterfall,
   getAddress,
-  hexToDecimal,
   makeQueryParams,
   promiseWithTimeout,
   snooze
@@ -1039,15 +1050,29 @@ export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       }
       default: {
         const transactionRequest = asTransactionRequest(transactionRequestRaw)
-        if (approvalAddress == null) {
-          log.warn(`LI.FI: no approval address in quote ${quote.id}`)
+        const { data, to } = transactionRequest
+        // Most routes give hex gas values, but some give decimal ones, such as
+        // HyperEVM to HyperCore. Adding zero reads both:
+        const gasLimit = add(transactionRequest.gasLimit, '0')
+        const gasPrice = add(transactionRequest.gasPrice, '0')
+        const gasPriceGwei = bufferSwapGasPrice(gasPrice)
+
+        // Some routes charge a fee in the native asset on top of the swap. The
+        // wallet sends the swapped amount only, so that call would revert:
+        const value = add(transactionRequest.value, '0')
+        if (!eq(value, sendingToken ? '0' : fromAmount)) {
+          // Expected for those routes, so not a warning:
+          log(
+            `LI.FI: refused quote ${quote.id}, which needs a native value of ${value}`
+          )
           throw new SwapCurrencyError(swapInfo, request)
         }
-        const { data, gasLimit, gasPrice } = transactionRequest
-        const gasPriceDecimal = hexToDecimal(gasPrice)
-        const gasPriceGwei = bufferSwapGasPrice(gasPriceDecimal)
 
         if (sendingToken) {
+          if (approvalAddress == null) {
+            log.warn(`LI.FI: no approval address in quote ${quote.id}`)
+            throw new SwapCurrencyError(swapInfo, request)
+          }
           const approvalTxs = await createEvmApprovalEdgeTransactions({
             request,
             approvalAmount: fromAmount,
@@ -1066,14 +1091,16 @@ export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
           spendTargets: [
             {
               nativeAmount: fromAmount,
-              publicAddress: approvalAddress
+              // The contract to call, which can differ from the one that
+              // `approvalAddress` lets take the tokens:
+              publicAddress: to
             }
           ],
           memos: [{ type: 'hex', value: data.replace(/^0x/, '') }],
           networkFeeOption: 'custom',
           customNetworkFee: {
             // XXX Hack. Lifi doesn't properly estimate ethereum gas limits. Increase by 40%
-            gasLimit: round(mul(hexToDecimal(gasLimit), '1.4'), 0),
+            gasLimit: round(mul(gasLimit, '1.4'), 0),
             gasPrice: gasPriceGwei
           },
           assetAction: {
