@@ -358,6 +358,30 @@ describe('provider outages', function () {
     assert.equal(refused.name, 'SwapCurrencyError')
   })
 
+  it('SideShift rounds its limits to whole units', async function () {
+    const requestWith = async (message: string): Promise<Error> =>
+      await requestQuote(
+        PROVIDERS['SideShift.ai'],
+        400,
+        JSON.stringify({ error: { message } }),
+        uri => {
+          const reply = answerSideshift(uri)
+          if (reply == null || !uri.includes('/pair/')) return reply
+          const pair = {
+            ...JSON.parse(reply.text),
+            min: '1.23456',
+            max: '6.54321'
+          }
+          return { status: 200, text: JSON.stringify(pair) }
+        },
+        { fromMultiplier: '1000' }
+      )
+    const below = await requestWith('Amount too low')
+    assert.equal((below as SwapBelowLimitError).nativeMin, '1235')
+    const above = await requestWith('Amount too high')
+    assert.equal((above as SwapAboveLimitError).nativeMax, '6543')
+  })
+
   it('SideShift refuses an order for another amount', async function () {
     const requestDeposit = async (
       depositAmount: string,

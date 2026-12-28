@@ -1,4 +1,4 @@
-import { abs, gt, min, sub } from 'biggystring'
+import { abs, ceil, floor, gt, min, sub } from 'biggystring'
 import {
   asArray,
   asBoolean,
@@ -76,19 +76,17 @@ async function checkQuoteError(
   const { fromWallet } = request
 
   if (quoteErrorMessage.includes('Amount too low')) {
-    const nativeMin = denominationToNative(
-      fromWallet,
-      rate.min,
-      request.fromTokenId
+    const nativeMin = ceil(
+      denominationToNative(fromWallet, rate.min, request.fromTokenId),
+      0
     )
     throw new SwapBelowLimitError(swapInfo, nativeMin)
   }
 
   if (quoteErrorMessage.includes('Amount too high')) {
-    const nativeMax = denominationToNative(
-      fromWallet,
-      rate.max,
-      request.fromTokenId
+    const nativeMax = floor(
+      denominationToNative(fromWallet, rate.max, request.fromTokenId),
+      0
     )
     throw new SwapAboveLimitError(swapInfo, nativeMax)
   }
