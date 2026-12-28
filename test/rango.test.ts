@@ -1,13 +1,6 @@
 import { gte } from 'biggystring'
 import { assert } from 'chai'
-import {
-  EdgeCorePluginOptions,
-  EdgeCurrencyWallet,
-  EdgeFetchFunction,
-  EdgeFetchResponse,
-  EdgeLog,
-  EdgeSwapRequest
-} from 'edge-core-js/types'
+import { EdgeSwapRequest } from 'edge-core-js/types'
 import { describe, it } from 'mocha'
 
 import {
@@ -16,7 +9,23 @@ import {
   makeRangoAuthParams,
   makeRangoPlugin
 } from '../src/swap/defi/rango'
+import {
+  DEFAULT_INFO_SERVERS,
+  DEFAULT_RATES_SERVERS_V3
+} from '../src/util/edgeServers'
 import { makeQueryParams } from '../src/util/utils'
+import {
+  assertInfoCachedPerList,
+  EXAMPLE_INFO,
+  EXAMPLE_RATES_V3,
+  exampleServerOptions,
+  firstOriginFor,
+  makeFakeResponse,
+  makePluginOptions,
+  makeRecordingFetch,
+  runQuote
+} from './fakeEdgeServers'
+import { BTC_ADDRESS, makeFakeWallet } from './fakeSwapWallets'
 
 describe(`rango makeRangoAuthParams`, function () {
   it('sends the key as the apikey query parameter', function () {
@@ -95,67 +104,44 @@ describe(`rango decodeTronApproval`, function () {
   })
 })
 
+const noRoute = {
+  resultType: 'NO_ROUTE',
+  route: null,
+  error: 'No route available',
+  tx: null
+}
+const routeOk = { resultType: 'OK', route: null, error: null, tx: null }
+
+// CACAO at $0.10 seeds the minimum search at $300, or 3000 CACAO:
+const CACAO = '10000000000'
+const SEED_NATIVE_AMOUNT = '30000000000000'
+const REQUEST_NATIVE_AMOUNT = '431560000000000'
+
+/** CACAO to BTC, the request every quote here makes. */
+const makeCacaoToBtcRequest = (
+  nativeAmount: string = REQUEST_NATIVE_AMOUNT
+): EdgeSwapRequest => ({
+  fromWallet: makeFakeWallet(
+    'mayachain',
+    'CACAO',
+    'maya1g8spuyp5ykfedfj5ljuwzmlwarcz2sxg0qhwgu',
+    CACAO
+  ),
+  toWallet: makeFakeWallet('bitcoin', 'BTC', BTC_ADDRESS, '100000000'),
+  fromTokenId: null,
+  toTokenId: null,
+  nativeAmount,
+  quoteFor: 'from'
+})
+
 describe(`rango failed quotes`, function () {
-  const makeFakeWallet = (
-    pluginId: string,
-    currencyCode: string,
-    multiplier: string,
-    publicAddress: string
-  ): EdgeCurrencyWallet => {
-    const currencyInfo = {
-      pluginId,
-      currencyCode,
-      denominations: [{ name: currencyCode, multiplier }],
-      walletType: `wallet:${pluginId}`
-    }
-    // Only the fields fetchSwapQuote reads before its first failure:
-    return ({
-      id: pluginId,
-      type: `wallet:${pluginId}`,
-      currencyInfo,
-      currencyConfig: { allTokens: {}, currencyInfo },
-      balanceMap: new Map([[null, '0']]),
-      getAddresses: async () => [
-        { addressType: 'publicAddress', publicAddress }
-      ],
-      otherMethods: {},
-      stakingStatus: { stakePlans: [] }
-    } as unknown) as EdgeCurrencyWallet
-  }
-
-  const makeFakeResponse = (status: number, body: unknown): EdgeFetchResponse =>
-    (({
-      ok: status >= 200 && status < 300,
-      status,
-      text: async () => JSON.stringify(body),
-      json: async () => body
-    } as unknown) as EdgeFetchResponse)
-
-  const noRoute = {
-    resultType: 'NO_ROUTE',
-    route: null,
-    error: 'No route available',
-    tx: null
-  }
-  const routeOk = { resultType: 'OK', route: null, error: null, tx: null }
-
-  // CACAO at $0.10 seeds the minimum search at $300, or 3000 CACAO:
-  const CACAO = '10000000000'
-  const SEED_NATIVE_AMOUNT = '30000000000000'
-  const REQUEST_NATIVE_AMOUNT = '431560000000000'
-
-  const log = (Object.assign(() => undefined, {
-    warn: () => undefined,
-    error: () => undefined
-  }) as unknown) as EdgeLog
-
   /** Runs a real quote against fake Rango, info, and rates servers. */
   const quoteError = async (
     reply: (amount: string) => unknown,
     opts: { hasRate?: boolean; nativeAmount?: string } = {}
   ): Promise<Error & { nativeMin?: string }> => {
     const { hasRate = true, nativeAmount = REQUEST_NATIVE_AMOUNT } = opts
-    const fetch: EdgeFetchFunction = async uri => {
+    const { fetch } = makeRecordingFetch(uri => {
       if (uri.includes('basic/swap')) {
         const amount = new URL(uri).searchParams.get('amount') ?? ''
         return makeFakeResponse(200, reply(amount))
@@ -169,35 +155,15 @@ describe(`rango failed quotes`, function () {
           fiat: []
         })
       }
-      return makeFakeResponse(404, {})
-    }
+    })
 
-    const plugin = makeRangoPlugin(({
-      io: { fetch, fetchCors: fetch },
-      log,
-      initOptions: { rangoApiKey: 'key' }
-    } as unknown) as EdgeCorePluginOptions)
-
-    const request: EdgeSwapRequest = {
-      fromWallet: makeFakeWallet(
-        'mayachain',
-        'CACAO',
-        CACAO,
-        'maya1g8spuyp5ykfedfj5ljuwzmlwarcz2sxg0qhwgu'
-      ),
-      toWallet: makeFakeWallet(
-        'bitcoin',
-        'BTC',
-        '100000000',
-        'bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh'
-      ),
-      fromTokenId: null,
-      toTokenId: null,
-      nativeAmount,
-      quoteFor: 'from'
-    }
+    const plugin = makeRangoPlugin(
+      makePluginOptions(fetch, { rangoApiKey: 'key' })
+    )
     return await plugin
-      .fetchSwapQuote(request, undefined, { infoPayload: {} })
+      .fetchSwapQuote(makeCacaoToBtcRequest(nativeAmount), undefined, {
+        infoPayload: {}
+      })
       .then(
         () => {
           throw new Error('Expected the quote to fail')
@@ -246,5 +212,55 @@ describe(`rango failed quotes`, function () {
   it('stays generic when the search could not run', async function () {
     const error = await quoteError(() => noRoute, { hasRate: false })
     assert.match(error.message, /Rango could not proceed/)
+  })
+})
+
+describe('rango reads its info and v3 rates servers from init options', function () {
+  /**
+   * With no route at any amount, the plugin asks the v3 rates server for a
+   * price to seed its minimum search. Returns the origin of its first info
+   * and v3 rates requests, and how the quote ended.
+   */
+  const quoteOrigins = async (
+    initOptions: object
+  ): Promise<{ info?: string; rates?: string; ended: string }> => {
+    const { fetch, uris } = makeRecordingFetch(uri =>
+      uri.includes('basic/swap') ? makeFakeResponse(200, noRoute) : undefined
+    )
+    const plugin = makeRangoPlugin(
+      makePluginOptions(fetch, { rangoApiKey: 'key', ...initOptions })
+    )
+    const ended = await runQuote(plugin, makeCacaoToBtcRequest())
+    return {
+      info: firstOriginFor(uris, 'v1/exchangeInfo/'),
+      rates: firstOriginFor(uris, 'v3/rates'),
+      ended
+    }
+  }
+
+  it('asks the example info and v3 rates servers', async function () {
+    const { info, rates, ended } = await quoteOrigins(exampleServerOptions)
+    assert.equal(info, EXAMPLE_INFO, ended)
+    assert.equal(rates, EXAMPLE_RATES_V3, ended)
+  })
+
+  it('asks production servers without the options', async function () {
+    const { info, rates, ended } = await quoteOrigins({})
+    assert.include(DEFAULT_INFO_SERVERS, info, ended)
+    assert.include(DEFAULT_RATES_SERVERS_V3, rates, ended)
+  })
+
+  it('keeps one exchange info per info server list', async function () {
+    await assertInfoCachedPerList(
+      async opts =>
+        await runQuote(
+          makeRangoPlugin({
+            ...opts,
+            initOptions: { rangoApiKey: 'key', ...opts.initOptions }
+          }),
+          makeCacaoToBtcRequest()
+        ),
+      'rango-cache-test'
+    )
   })
 })

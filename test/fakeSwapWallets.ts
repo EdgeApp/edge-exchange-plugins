@@ -22,8 +22,8 @@ export const makeFakeToken = (
 })
 
 /**
- * A wallet with one denomination and one address, enough for a central swap
- * plugin to quote. `makeSpend` returns the spend's actions as the transaction.
+ * A wallet with one denomination and one address, enough for a swap plugin
+ * to quote. `makeSpend` returns the spend's actions as the transaction.
  */
 export const makeFakeWallet = (
   pluginId: string,

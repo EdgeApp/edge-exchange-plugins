@@ -4,6 +4,15 @@
 
 - added: (ChangeAngel) Swap plugin for pairs on the same EVM chain
 
+## 2.65.1 (2026-12-27)
+
+- fixed: Rebuild the npm package from the released sources, because 2.65.0 was published with an outdated build that lacks newer swap plugins
+
+## 2.65.0 (2026-12-26)
+
+- added: infoServers, ratesServers and ratesServersV3 init options, defaulting to Edge's production servers, for the plugins that read them
+- changed: (Exolix) Request v2/exchangeRates through fetchCors, which falls back to a native fetch where CORS blocks the WebView's own, in every build
+
 ## 2.64.2 (2026-12-24)
 
 - fixed: (Xgram) Send the deposit amount the order requires on reverse quotes
