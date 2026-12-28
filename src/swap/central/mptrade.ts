@@ -293,8 +293,7 @@ const asMpTradeError = asObject({
   success: asValue(false),
   error: asObject({
     code: asString,
-    message: asOptional(asString, ''),
-    statusCode: asOptional(asNumber)
+    message: asOptional(asString, '')
   })
 })
 
@@ -548,55 +547,6 @@ const CURRENCY_ERROR_CODES = new Set([
 const BELOW_LIMIT_CODES = new Set(['AMOUNT_TOO_LOW', 'INVALID_AMOUNT_ZERO'])
 const ABOVE_LIMIT_CODES = new Set(['AMOUNT_TOO_HIGH'])
 /**
- * Codes where the provider serves the pair and simply failed this attempt.
- * These stay plain errors so the core ranks them below any provider that can
- * actually quote, instead of reading as an unsupported pair. `WALLET_SCREENED`
- * is deliberate rather than unmapped: it is a compliance rejection of the
- * wallet, which no Edge swap error describes, and calling it a geo restriction
- * would tell the user the wrong thing about why.
- */
-const PROVIDER_ERROR_CODES = new Set([
-  'INSUFFICIENT_LIQUIDITY',
-  'INTERNAL_SERVER_ERROR',
-  'WALLET_SCREENED'
-])
-
-// Fallback for a code outside the published enum, applied only to a 4xx (see
-// `throwMpTradeError`). Limit keywords are checked BEFORE the currency ones,
-// since a limit failure often names the route or token too ("amount too low for
-// this route") and the limit is the more specific, more useful error. Kept as
-// whole phrases rather than bare substrings: 'LOW' alone also matches
-// ALLOWANCE, 'MIN' matches TERMINATED.
-const BELOW_LIMIT_KEYWORDS = [
-  'TOO_LOW',
-  'TOO LOW',
-  'TOO_SMALL',
-  'TOO SMALL',
-  'MINIMUM',
-  'BELOW'
-]
-const ABOVE_LIMIT_KEYWORDS = [
-  'TOO_HIGH',
-  'TOO HIGH',
-  'TOO_LARGE',
-  'TOO LARGE',
-  'MAXIMUM',
-  'EXCEED',
-  'ABOVE'
-]
-const CURRENCY_ERROR_KEYWORDS = [
-  'TOKEN',
-  'CHAIN',
-  'ROUTE',
-  'PATH',
-  'PAIR',
-  'UNSUPPORTED',
-  'NOT_FOUND',
-  'NO_QUOTE',
-  'ADDRESS'
-]
-
-/**
  * Scale a decimal `getPaths` limit into the source token's base units, which is
  * what every amount on an `EdgeSwapRequest` is expressed in. A token with few
  * decimals can leave a fractional residue, so a floor limit rounds UP and a
@@ -613,17 +563,15 @@ const limitToNative = (
 
 /**
  * Translate a MoonPay Trade error response into the closest Edge swap error,
- * classifying on the published `code`. `status` is the HTTP status the body
- * arrived with, used only by the keyword fallback.
+ * classifying on the published `code`.
  */
 const throwMpTradeError = (
   swapInfo: EdgeSwapInfo,
   swapError: MpTradeError,
   request: EdgeSwapRequestPlugin,
-  endpoint: string,
-  status: number
+  endpoint: string
 ): never => {
-  const { code, message, statusCode } = swapError.error
+  const { code, message } = swapError.error
   const providerError = new Error(
     `MoonPay Trade ${endpoint} failed: ${code}${
       message !== '' ? ` (${message})` : ''
@@ -642,25 +590,10 @@ const throwMpTradeError = (
   if (CURRENCY_ERROR_CODES.has(code)) {
     throw new SwapCurrencyError(swapInfo, request)
   }
-  if (PROVIDER_ERROR_CODES.has(code)) throw providerError
-
-  // An unpublished code falls back to the message, but only when the provider
-  // blamed the REQUEST. A 5xx is the provider failing, and its message often
-  // names the token or path it could not load, which would otherwise read as an
-  // unsupported pair and outrank a provider that can still quote.
-  const httpStatus = statusCode ?? status
-  if (httpStatus < 400 || httpStatus >= 500) throw providerError
-
-  const upper = `${code} ${message}`.toUpperCase()
-  if (BELOW_LIMIT_KEYWORDS.some(keyword => upper.includes(keyword))) {
-    throw new SwapBelowLimitError(swapInfo, undefined, 'from')
-  }
-  if (ABOVE_LIMIT_KEYWORDS.some(keyword => upper.includes(keyword))) {
-    throw new SwapAboveLimitError(swapInfo, undefined, 'from')
-  }
-  if (CURRENCY_ERROR_KEYWORDS.some(keyword => upper.includes(keyword))) {
-    throw new SwapCurrencyError(swapInfo, request)
-  }
+  // Any other code, published or not, is a provider failure rather than an
+  // unsupported pair, so it keeps its text and ranks below any provider that can
+  // quote. That includes `WALLET_SCREENED`: no Edge swap error describes a
+  // compliance rejection of the wallet, and it is not a geo restriction.
   throw providerError
 }
 
@@ -794,7 +727,7 @@ export function makeMpTradeBasedPlugin(
       const text = await response.text()
       const error = asMaybe(asJSON(asMpTradeError))(text)
       if (error != null) {
-        throwMpTradeError(swapInfo, error, request, endpoint, response.status)
+        throwMpTradeError(swapInfo, error, request, endpoint)
       }
       throw new Error(
         `MoonPay Trade ${endpoint} failed with status ${describeReply(
@@ -806,7 +739,7 @@ export function makeMpTradeBasedPlugin(
     const json = await response.json()
     const error = asMaybe(asMpTradeError)(json)
     if (error != null) {
-      throwMpTradeError(swapInfo, error, request, endpoint, response.status)
+      throwMpTradeError(swapInfo, error, request, endpoint)
     }
     return json
   }

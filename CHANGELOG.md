@@ -10,7 +10,7 @@
 - fixed: (LI.FI) Report minimum and maximum swap amounts
 - fixed: (LetsExchange) Report the maximum amount when a swap is too large
 - fixed: Asset list outages no longer report swap pairs as unsupported
-- fixed: (ChangeNOW, SideShift) Report provider outages instead of unsupported pairs
+- fixed: (ChangeNOW, MoonPay Trade, SideShift) Report provider failures instead of unsupported pairs
 - fixed: (Exolix) Check the maximum swap amount before creating an order
 
 ## 2.57.1 (2026-09-29)

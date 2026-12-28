@@ -1100,16 +1100,6 @@ describe('mptrade fetchSwapQuote getAction error classification', function () {
     )
   })
 
-  it('ranks a limit failure as a limit error even when it names the route', async function () {
-    // Limit keywords are checked before the currency keywords, so a message
-    // mentioning the route does not hide the actionable below-limit error.
-    await expectErrorName(
-      makePlugin(errorBody('NO_QUOTE', 'Amount too low for this route')),
-      usdcRequest(),
-      'SwapBelowLimitError'
-    )
-  })
-
   it('maps an unpayable destination address to SwapCurrencyError', async function () {
     // MoonPay Trade will not pay a Zcash `t1…` or unified `u1…` address, so an
     // Edge zcash wallet is a pair this provider cannot serve.
@@ -1123,18 +1113,6 @@ describe('mptrade fetchSwapQuote getAction error classification', function () {
       usdcRequest(),
       'SwapCurrencyError'
     )
-  })
-
-  it('does not read ALLOWANCE as a below-limit error', async function () {
-    // 'ALLOWANCE' contains the substring 'LOW'; matching whole phrases keeps it
-    // out of the limit buckets.
-    const plugin = makePlugin(errorBody('ALLOWANCE_REQUIRED', 'Set allowance'))
-    await plugin
-      .fetchSwapQuote(usdcRequest(), undefined, { infoPayload: {} })
-      .then(
-        () => assert.fail('expected a plain Error'),
-        (error: unknown) => assert.equal((error as Error).name, 'Error')
-      )
   })
 
   it('rejects a response whose source amount exceeds the request', async function () {
@@ -1230,14 +1208,24 @@ describe('mptrade fetchSwapQuote getAction error classification', function () {
       )
   })
 
-  it('falls back to the message for a code outside the enum', async function () {
-    // A 4xx is the provider blaming the request, so the message is the only
-    // thing left to classify an unpublished code on.
-    await expectErrorName(
-      makePlugin(errorBody('PATHS_UNAVAILABLE', 'No route for this pair', 400)),
-      usdcRequest(),
-      'SwapCurrencyError'
+  it('keeps the text of a code outside the published enum', async function () {
+    // The words name a limit, a route and a token, but only a published code
+    // says what the provider means:
+    const plugin = makePlugin(
+      errorBody('BAD_REQUEST', 'Amount too low for this route or token')
     )
+    await plugin
+      .fetchSwapQuote(usdcRequest(), undefined, { infoPayload: {} })
+      .then(
+        () => assert.fail('expected a plain Error'),
+        (error: unknown) => {
+          assert.equal((error as Error).name, 'Error')
+          assert.include(
+            (error as Error).message,
+            'BAD_REQUEST (Amount too low for this route or token)'
+          )
+        }
+      )
   })
 
   it('reads a 5xx as a provider failure, never an unsupported pair', async function () {
