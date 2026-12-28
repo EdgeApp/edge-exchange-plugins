@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- added: (ChangeAngel) Swap plugin for pairs on the same EVM chain
+
 ## 2.65.1 (2026-12-27)
 
 - fixed: Rebuild the npm package from the released sources, because 2.65.0 was published with an outdated build that lacks newer swap plugins
