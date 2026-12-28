@@ -2,6 +2,7 @@ import { assert } from 'chai'
 import {
   EdgeCorePluginOptions,
   EdgeCurrencyWallet,
+  EdgeSpendInfo,
   EdgeSwapPlugin,
   SwapAboveLimitError,
   SwapBelowLimitError
@@ -13,18 +14,24 @@ import { makeSideshiftPlugin } from '../src/swap/central/sideshift'
 
 const makeFakeWallet = (
   pluginId: string,
-  currencyCode: string
+  currencyCode: string,
+  multiplier: string = '100000000'
 ): EdgeCurrencyWallet => {
   const currencyInfo = {
     pluginId,
     currencyCode,
-    denominations: [{ name: currencyCode, multiplier: '100000000' }]
+    denominations: [{ name: currencyCode, multiplier }]
   }
   return ({
     currencyInfo,
     currencyConfig: { currencyInfo, allTokens: {} },
     async getAddresses() {
       return [{ addressType: 'publicAddress', publicAddress: '0x1234' }]
+    },
+    async makeSpend(spendInfo: EdgeSpendInfo) {
+      throw new Error(
+        `spends ${String(spendInfo.spendTargets[0].nativeAmount)}`
+      )
     }
   } as unknown) as EdgeCurrencyWallet
 }
@@ -77,9 +84,19 @@ const requestQuote = async (
   status: number,
   text: string,
   answer: (uri: string) => Reply | undefined = () => undefined,
-  opts: { quoteFor?: 'from' | 'to'; warnings?: unknown[][] } = {}
+  opts: {
+    fromMultiplier?: string
+    nativeAmount?: string
+    quoteFor?: 'from' | 'to'
+    warnings?: unknown[][]
+  } = {}
 ): Promise<Error> => {
-  const { quoteFor = 'from', warnings = [] } = opts
+  const {
+    fromMultiplier,
+    nativeAmount = '1000000',
+    quoteFor = 'from',
+    warnings = []
+  } = opts
   const makeReply = (status: number, text: string): object => ({
     ok: status < 300,
     status,
@@ -106,11 +123,11 @@ const requestQuote = async (
   return await plugin
     .fetchSwapQuote(
       {
-        fromWallet: makeFakeWallet('bitcoin', 'BTC'),
+        fromWallet: makeFakeWallet('bitcoin', 'BTC', fromMultiplier),
         fromTokenId: null,
         toWallet: makeFakeWallet('hyperevm', 'HYPE'),
         toTokenId: null,
-        nativeAmount: '1000000',
+        nativeAmount,
         quoteFor
       },
       undefined,
@@ -339,6 +356,51 @@ describe('provider outages', function () {
 
     const refused = await requestWith('Invalid network')
     assert.equal(refused.name, 'SwapCurrencyError')
+  })
+
+  it('SideShift refuses an order for another amount', async function () {
+    const requestDeposit = async (
+      depositAmount: string,
+      opts: Parameters<typeof requestQuote>[4] = {}
+    ): Promise<Error> =>
+      await requestQuote(
+        PROVIDERS['SideShift.ai'],
+        200,
+        JSON.stringify({
+          id: 'order',
+          expiresAt: '2100-01-01T00:00:00.000Z',
+          depositAddress: '0x5678',
+          settleAmount: '6',
+          depositAmount
+        }),
+        answerSideshift,
+        opts
+      )
+
+    // The request is for 0.01 BTC:
+    const warnings: unknown[][] = []
+    const changed = await requestDeposit('0.02', { warnings })
+    assert.equal(changed.name, 'SwapCurrencyError')
+    assert.include(warnings[0][0], 'takes 2000000, not the requested 1000000')
+
+    const same = await requestDeposit('0.01000000')
+    assert.equal(same.message, 'spends 1000000')
+
+    // With 18 decimals, the reply only has the first eight of them:
+    const long = {
+      fromMultiplier: '1000000000000000000',
+      nativeAmount: '10000005500000000'
+    }
+    const cut = await requestDeposit('0.01000000', long)
+    assert.equal(cut.message, 'spends 10000000000000000')
+    const roundedUp = await requestDeposit('0.01000001', long)
+    assert.equal(roundedUp.message, 'spends 10000005500000000')
+    const tooFar = await requestDeposit('0.01000002', long)
+    assert.equal(tooFar.name, 'SwapCurrencyError')
+
+    // An amount to receive leaves the deposit to SideShift:
+    const receive = await requestDeposit('0.02', { quoteFor: 'to' })
+    assert.equal(receive.message, 'spends 2000000')
   })
 
   it('SideShift reads a disabled coin as unsupported', async function () {

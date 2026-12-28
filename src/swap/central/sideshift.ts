@@ -1,3 +1,4 @@
+import { abs, gt, min, sub } from 'biggystring'
 import {
   asArray,
   asBoolean,
@@ -177,7 +178,8 @@ const createSideshiftApi = (
 const fetchSwapQuoteInner = async (
   request: EdgeSwapRequestPlugin,
   api: SideshiftApi,
-  affiliateId: string
+  affiliateId: string,
+  log: EdgeLog
 ): Promise<SwapOrder> => {
   const [refundAddress, settleAddress] = await Promise.all([
     getAddress(request.fromWallet),
@@ -262,11 +264,30 @@ const fetchSwapQuoteInner = async (
     throw new Error(`SideShift.ai error ${order.error.message}`)
   }
 
-  const amountExpectedFromNative = denominationToNative(
+  let amountExpectedFromNative = denominationToNative(
     request.fromWallet,
     order.depositAmount,
     request.fromTokenId
   )
+
+  // The spend pays what the order echoes, which must be what the user entered.
+  // An echo rounded to eight decimals still counts:
+  const roundingNative = denominationToNative(
+    request.fromWallet,
+    '0.00000001',
+    request.fromTokenId
+  )
+  if (request.quoteFor === 'from') {
+    const { nativeAmount } = request
+    if (gt(abs(sub(amountExpectedFromNative, nativeAmount)), roundingNative)) {
+      log.warn(
+        `SideShift order ${order.id} takes ${amountExpectedFromNative}, not the requested ${nativeAmount}`
+      )
+      throw new SwapCurrencyError(swapInfo, request)
+    }
+    // Rounding must not spend more than the user entered:
+    amountExpectedFromNative = min(amountExpectedFromNative, nativeAmount)
+  }
 
   const amountExpectedToNative = denominationToNative(
     request.toWallet,
@@ -405,9 +426,15 @@ const createFetchSwapQuote = (
       fetchSwapQuoteInner,
       request,
       api,
-      affiliateId
+      affiliateId,
+      log
     )
-    const swapOrder = await fetchSwapQuoteInner(newRequest, api, affiliateId)
+    const swapOrder = await fetchSwapQuoteInner(
+      newRequest,
+      api,
+      affiliateId,
+      log
+    )
     return await makeSwapPluginQuote(swapOrder)
   }
 
