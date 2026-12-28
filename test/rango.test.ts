@@ -152,10 +152,27 @@ describe(`rango failed quotes`, function () {
   /** Runs a real quote against fake Rango, info, and rates servers. */
   const quoteError = async (
     reply: (amount: string) => unknown,
-    opts: { hasRate?: boolean; nativeAmount?: string } = {}
+    opts: {
+      hasRate?: boolean
+      nativeAmount?: string
+      /** Replies with this status and a body that fails to load. */
+      brokenBodyStatus?: number
+    } = {}
   ): Promise<Error & { nativeMin?: string }> => {
-    const { hasRate = true, nativeAmount = REQUEST_NATIVE_AMOUNT } = opts
+    const {
+      hasRate = true,
+      nativeAmount = REQUEST_NATIVE_AMOUNT,
+      brokenBodyStatus
+    } = opts
     const fetch: EdgeFetchFunction = async uri => {
+      if (uri.includes('basic/swap') && brokenBodyStatus != null) {
+        // The wording of node-fetch, which quotes the whole URL:
+        const fail = async (): Promise<never> => {
+          throw new Error(`invalid json response body at ${uri} reason: EOF`)
+        }
+        const response = makeFakeResponse(brokenBodyStatus, {})
+        return { ...response, json: fail, text: fail }
+      }
       if (uri.includes('basic/swap')) {
         const amount = new URL(uri).searchParams.get('amount') ?? ''
         return makeFakeResponse(200, reply(amount))
@@ -241,6 +258,16 @@ describe(`rango failed quotes`, function () {
       error: 'Your input amount might be too low!'
     }))
     assert.equal(tooLow.name, 'SwapBelowLimitError')
+  })
+
+  it('keeps the API key out of a body error', async function () {
+    for (const brokenBodyStatus of [200, 502]) {
+      const error = await quoteError(() => noRoute, { brokenBodyStatus })
+      assert.equal(
+        error.message,
+        'invalid json response body at https://api.rango.exchange/basic/swap reason: EOF'
+      )
+    }
   })
 
   it('stays generic when the search could not run', async function () {

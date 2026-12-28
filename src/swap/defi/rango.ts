@@ -42,6 +42,7 @@ import {
   findMinimumSwapAmount,
   getAddress,
   hexToDecimal,
+  hideErrorQuery,
   makeQueryParams,
   promiseWithTimeout
 } from '../../util/utils'
@@ -603,12 +604,13 @@ export function makeRangoPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       }
     )
 
+    // A body error can quote the URL, whose query holds the API key:
     if (!swapResponse.ok) {
-      const responseText = await swapResponse.text()
+      const responseText = await hideErrorQuery(swapResponse.text())
       throw new Error(`Rango could not fetch quote: ${responseText}`)
     }
 
-    const swapResponseJson = await swapResponse.json()
+    const swapResponseJson = await hideErrorQuery(swapResponse.json())
     log(`Rango swap response:`, swapResponseJson)
     const swap = asSwapResponse(swapResponseJson)
     const { route, tx } = swap
