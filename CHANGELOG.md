@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.65.2 (2026-12-29)
+
 - fixed: (Swapuz) Legacy Optimism USDT no longer quotes as the USDT0 that Swapuz lists under the same ticker
 - fixed: (Swapuz) Report amounts above the limit as limit errors
 - fixed: (Swapuz) Reverse quotes between assets with different decimals
