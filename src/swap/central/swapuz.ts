@@ -1,4 +1,4 @@
-import { add, floor, gt, gte, mul, sub } from 'biggystring'
+import { add, ceil, floor, gt, gte, mul, sub } from 'biggystring'
 import {
   asArray,
   asBoolean,
@@ -573,6 +573,7 @@ export function makeSwapuzPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       const {
         fromCurrencyCode,
         fromTokenId,
+        fromWallet,
         toWallet,
         toCurrencyCode,
         toTokenId,
@@ -586,6 +587,11 @@ export function makeSwapuzPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         requestTop,
         swapInfo
       )
+
+      // Exit early if a reverse quote isn't between like kind assets
+      if (quoteFor === 'to' && !isLikeKind(fromCurrencyCode, toCurrencyCode)) {
+        throw new SwapCurrencyError(swapInfo, requestTop)
+      }
 
       // A token leg is quoted only against a contract the catalog names, so
       // without a catalog it cannot be quoted at all. Native pairs need no
@@ -613,10 +619,6 @@ export function makeSwapuzPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         const swapOrder = await fetchSwapQuoteInner(newRequest, codes)
         return await makeSwapPluginQuote(swapOrder)
       } else {
-        // Exit early if trade isn't like kind assets
-        if (!isLikeKind(fromCurrencyCode, toCurrencyCode)) {
-          throw new SwapCurrencyError(swapInfo, requestTop)
-        }
         // Must make a copy of the request because this is a shared object
         // reused between requests to other exchange plugins
         const requestToHack = { ...requestTop }
@@ -625,9 +627,19 @@ export function makeSwapuzPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
           nativeAmount,
           requestTop.toTokenId
         )
-        let fromQuoteNativeAmount = nativeAmount
-        let retries = 5
-        while (--retries !== 0) {
+        // Start from the same amount of the source asset, which may have other
+        // decimals than the destination.
+        let fromQuoteNativeAmount = ceil(
+          denominationToNative(
+            fromWallet,
+            requestToExchangeAmount,
+            fromTokenId
+          ),
+          0
+        )
+        let attempts = 0
+        while (attempts < 4) {
+          ++attempts
           requestToHack.nativeAmount = fromQuoteNativeAmount
           const swapOrder = await fetchSwapQuoteInner(requestToHack, codes)
           if (!('spendInfo' in swapOrder)) break
@@ -655,10 +667,20 @@ export function makeSwapuzPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
             const diff = sub(requestToExchangeAmount, toExchangeAmount)
             const percentDiff = div18(diff, requestToExchangeAmount)
             const diffMultiplier = add('1.001', percentDiff)
-            fromQuoteNativeAmount = mul(diffMultiplier, fromQuoteNativeAmount)
+            fromQuoteNativeAmount = ceil(
+              mul(diffMultiplier, fromQuoteNativeAmount),
+              0
+            )
           }
         }
-        throw new SwapCurrencyError(swapInfo, requestTop)
+        log.warn(
+          `Swapuz: gave up on a reverse quote after ${attempts} orders, last tried ${String(
+            requestToHack.nativeAmount
+          )}`
+        )
+        throw new Error(
+          `Swapuz found no order that pays out ${requestToExchangeAmount} ${toCurrencyCode}`
+        )
       }
     }
   }

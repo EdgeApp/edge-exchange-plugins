@@ -1,3 +1,4 @@
+import { gt } from 'biggystring'
 import { assert } from 'chai'
 import {
   EdgeCorePluginOptions,
@@ -356,7 +357,7 @@ const legacyUsdtToEth = (): EdgeSwapRequest =>
 const fetchQuote = async (
   plugin: EdgeSwapPlugin,
   request: EdgeSwapRequest
-): Promise<unknown> =>
+): Promise<EdgeSwapQuote> =>
   await plugin.fetchSwapQuote(request, undefined, { infoPayload: {} })
 
 interface QuoteError {
@@ -797,7 +798,7 @@ describe('swapuz', function () {
       )
     )
 
-    assert.equal((quote as EdgeSwapQuote).toNativeAmount, '142710000')
+    assert.equal(quote.toNativeAmount, '142710000')
     assert.deepEqual(io.log.warnings, [])
   })
 
@@ -864,6 +865,98 @@ describe('swapuz', function () {
 
     assert.equal(error.name, 'SwapuzOrderMismatchError')
     assert.equal(io.log.orderBodies[0].mode, 'float')
+  })
+
+  it('retries a reverse quote with a whole atomic amount', async function () {
+    const io = makeFakeIo()
+    // The first order pays 3% less than asked, the second pays enough.
+    io.orderEcho = body => ({
+      ...faithfulEcho(body),
+      amountResult: io.log.orderBodies.length > 1 ? 1.01 : 0.97
+    })
+    const requested = '1000000000000000001'
+    const quote = await fetchQuote(io.plugin, {
+      ...makeRequest(
+        makeOptimismWallet(),
+        null,
+        makeEthWallet(),
+        null,
+        requested
+      ),
+      quoteFor: 'to'
+    })
+
+    assert.lengthOf(io.log.orderBodies, 2)
+    assert.match(quote.fromNativeAmount, /^\d+$/)
+    assert.isTrue(gt(quote.fromNativeAmount, requested))
+  })
+
+  it('starts a reverse quote from the amount in source decimals', async function () {
+    const io = makeFakeIo()
+    io.orderEcho = body => ({ ...faithfulEcho(body), amountResult: 100 })
+    // The same Optimism USDT0, in a wallet that lists it as USDT with 18 decimals.
+    const base = makeOptimismWallet()
+    const { allTokens } = base.currencyConfig
+    const fromWallet: EdgeCurrencyWallet = {
+      ...base,
+      currencyConfig: {
+        ...base.currencyConfig,
+        allTokens: {
+          ...allTokens,
+          [USDT0_TOKEN_ID]: {
+            ...allTokens[USDT0_TOKEN_ID],
+            currencyCode: 'USDT',
+            denominations: [{ name: 'USDT', multiplier: '1000000000000000000' }]
+          }
+        }
+      }
+    }
+    const quote = await fetchQuote(io.plugin, {
+      ...makeRequest(
+        fromWallet,
+        USDT0_TOKEN_ID,
+        makeEthWallet(),
+        ETH_USDT_TOKEN_ID,
+        '100000000'
+      ),
+      quoteFor: 'to'
+    })
+
+    assert.equal(quote.fromNativeAmount, '100000000000000000000')
+    assert.equal(io.log.orderBodies[0].amount, 100)
+  })
+
+  it('says so when no reverse quote pays out enough', async function () {
+    const io = makeFakeIo()
+    io.orderEcho = body => ({ ...faithfulEcho(body), amountResult: 0.5 })
+    const error = await expectError(
+      fetchQuote(io.plugin, {
+        ...makeRequest(
+          makeOptimismWallet(),
+          null,
+          makeEthWallet(),
+          null,
+          '1000000000000000000'
+        ),
+        quoteFor: 'to'
+      })
+    )
+    assert.lengthOf(io.log.orderBodies, 4)
+    assert.notEqual(error.name, 'SwapCurrencyError')
+    assert.include(error.message, 'pays out 1 ETH')
+    assert.isTrue(
+      io.log.warnings.some(line => line.includes('after 4 orders')),
+      io.log.warnings.join()
+    )
+  })
+
+  it('refuses an unlike reverse quote without loading the catalog', async function () {
+    const io = makeFakeIo()
+    const error = await expectError(
+      fetchQuote(io.plugin, { ...usdt0ToEth(), quoteFor: 'to' })
+    )
+    assert.equal(error.name, 'SwapCurrencyError')
+    assert.deepEqual(io.log.uris, [])
   })
 
   /** Quote with every `/rate` call in the given modes refused. */
