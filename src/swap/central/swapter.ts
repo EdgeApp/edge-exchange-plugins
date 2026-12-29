@@ -1,4 +1,4 @@
-import { ceil, floor, gt, lt } from 'biggystring'
+import { floor, gt, lt } from 'biggystring'
 import {
   asArray,
   asEither,
@@ -36,7 +36,8 @@ import {
   makeSwapPluginQuote,
   mapToRecord,
   nativeToDenomination,
-  SwapOrder
+  SwapOrder,
+  toNativeLimit
 } from '../../util/swapHelpers'
 import { convertRequest, getAddress, memoType } from '../../util/utils'
 import { asNumberString, EdgeSwapRequestPlugin, StringMap } from '../types'
@@ -251,27 +252,6 @@ const PAIR_LEVEL_ERROR_NAMES = [
  */
 const isPairLevelError = (error: unknown): boolean =>
   error instanceof Error && PAIR_LEVEL_ERROR_NAMES.includes(error.name)
-
-/**
- * Convert a deposit-side limit from Swapter's denomination to the native units
- * Edge's limit errors carry. `denominationToNative` is a plain multiply, so a
- * bound with more decimals than the asset's denomination lands on a fractional
- * value, and native amounts must be integer atomic units. Round each bound
- * INWARD — minimums up, maximums down — so the rounding can never widen the
- * range past what Swapter accepts and let a doomed amount through.
- */
-const toNativeLimit = (
-  request: EdgeSwapRequestPlugin,
-  amount: string,
-  bound: 'min' | 'max'
-): string => {
-  const native = denominationToNative(
-    request.fromWallet,
-    amount,
-    request.fromTokenId
-  )
-  return bound === 'min' ? ceil(native, 0) : floor(native, 0)
-}
 
 export function makeSwapterPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
   const { io, log } = opts

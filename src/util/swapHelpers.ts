@@ -1,4 +1,4 @@
-import { add, div, mul, sub } from 'biggystring'
+import { add, ceil, div, floor, mul, sub } from 'biggystring'
 import {
   EdgeAssetActionType,
   EdgeCurrencyInfo,
@@ -774,4 +774,25 @@ export const NATIVE_ERC20_INTERFACES: {
     contractAddress: '0x3600000000000000000000000000000000000000',
     multiplier: '1000000'
   }
+}
+
+/**
+ * Convert a deposit-side limit from a provider's denomination to the native
+ * units Edge's limit errors carry. `denominationToNative` is a plain multiply,
+ * so a bound with more decimals than the asset's denomination lands on a
+ * fractional value, and native amounts must be integer atomic units. Each bound
+ * rounds inward, minimums up and maximums down, so the rounding never widens
+ * the range past what the provider accepts.
+ */
+export const toNativeLimit = (
+  request: EdgeSwapRequestPlugin,
+  amount: string,
+  bound: 'min' | 'max'
+): string => {
+  const native = denominationToNative(
+    request.fromWallet,
+    amount,
+    request.fromTokenId
+  )
+  return bound === 'min' ? ceil(native, 0) : floor(native, 0)
 }
