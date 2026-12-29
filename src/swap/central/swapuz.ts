@@ -12,6 +12,8 @@ import {
   Cleaner
 } from 'cleaners'
 import {
+  asMaybeSwapAboveLimitError,
+  asMaybeSwapBelowLimitError,
   EdgeCorePluginOptions,
   EdgeLog,
   EdgeMemo,
@@ -40,7 +42,8 @@ import {
   isLikeKind,
   makeSwapPluginQuote,
   mapToRecord,
-  SwapOrder
+  SwapOrder,
+  toNativeLimit
 } from '../../util/swapHelpers'
 import {
   convertRequest,
@@ -194,6 +197,46 @@ const normalizeAddress = (address: string): string =>
 const echoMatches = (echo: string | undefined, sent: string): boolean =>
   echo == null || echo.toUpperCase() === sent.toUpperCase()
 
+const isLimitError = (error: unknown): boolean =>
+  asMaybeSwapAboveLimitError(error) != null ||
+  asMaybeSwapBelowLimitError(error) != null
+
+/**
+ * Throw the limit error an error reply describes, if it describes one. Swapuz
+ * sends status 400 for every refusal and no code that tells them apart, so the
+ * message text is the only signal.
+ */
+const throwLimitError = (
+  request: EdgeSwapRequestPlugin,
+  text: string
+): void => {
+  if (/below the possible min amount to exchange/i.test(text)) {
+    const min = text.match(/required (\d+(?:\.\d+)?)/)?.[1]
+    if (min != null) {
+      throw new SwapBelowLimitError(
+        swapInfo,
+        toNativeLimit(request, min, 'min')
+      )
+    }
+    throw new SwapBelowLimitError(
+      swapInfo,
+      undefined,
+      request.quoteFor === 'to' ? 'to' : 'from'
+    )
+  }
+
+  // 'create order: BTC -> BCH amount > maxAmount  = 0.00916125 > 0.00916149'
+  const max = text.match(
+    /amount > maxAmount\s*=\s*[\d.]+\s*>\s*(\d+(?:\.\d+)?)/
+  )?.[1]
+  if (max != null) {
+    throw new SwapAboveLimitError(swapInfo, toNativeLimit(request, max, 'max'))
+  }
+  if (/above the effective maximum/i.test(text)) {
+    throw new SwapAboveLimitError(swapInfo, undefined)
+  }
+}
+
 export function makeSwapuzPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
   const { io, log } = opts
   const { fetchCors = io.fetch } = io
@@ -315,32 +358,10 @@ export function makeSwapuzPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         { headers }
       )
       if (!getRateResponse.ok) {
-        const json = await getRateResponse.json()
-        if (
-          json.message?.includes(
-            'Amount to exchange is below the possible min amount to exchange'
-          ) === true
-        ) {
-          // Extract the required minimum amount from the error message
-          const requiredMatch = json.message.match(/required ([0-9.]+)/)
-          if (requiredMatch?.[1] != null) {
-            const minAmount = requiredMatch[1]
-            const nativeMin = denominationToNative(
-              fromWallet,
-              minAmount,
-              request.fromTokenId
-            )
-            throw new SwapBelowLimitError(swapInfo, nativeMin)
-          }
-          // Fallback if we can't extract the minimum amount
-          throw new SwapBelowLimitError(
-            swapInfo,
-            undefined,
-            request.quoteFor === 'to' ? 'to' : 'from'
-          )
-        }
+        const text = await getRateResponse.text()
+        throwLimitError(request, text)
         throw new Error(
-          `Swapuz call returned error code ${getRateResponse.status}`
+          `Swapuz rate returned error code ${getRateResponse.status}: ${text}`
         )
       }
 
@@ -349,15 +370,19 @@ export function makeSwapuzPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       if (getRateJson.result == null)
         throw new SwapCurrencyError(swapInfo, request)
 
-      const { minAmount } = getRateJson.result
+      const { maxAmount, minAmount } = getRateJson.result
 
       if (gt(minAmount.toString(), largeDenomAmount)) {
-        const nativeMinAmount = denominationToNative(
-          fromWallet,
-          minAmount.toString(),
-          request.fromTokenId
+        throw new SwapBelowLimitError(
+          swapInfo,
+          toNativeLimit(request, minAmount.toString(), 'min')
         )
-        throw new SwapBelowLimitError(swapInfo, nativeMinAmount)
+      }
+      if (maxAmount != null && gt(largeDenomAmount, maxAmount.toString())) {
+        throw new SwapAboveLimitError(
+          swapInfo,
+          toNativeLimit(request, maxAmount.toString(), 'max')
+        )
       }
 
       // Create order
@@ -381,20 +406,7 @@ export function makeSwapuzPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
       if (!createOrderResponse.ok) {
         const text = await createOrderResponse.text()
 
-        // Check if the text is actually an above limit error ie. 'create order: BTC -> BCH amount > maxAmount  = 0.00916125 > 0.0091614959183703384476468148'
-        const textArray = text.split(' ')
-        if (textArray[7] === 'maxAmount' && !isNaN(parseFloat(textArray[12]))) {
-          const nativeMaxAmount = floor(
-            denominationToNative(
-              fromWallet,
-              textArray[12],
-              request.fromTokenId
-            ),
-            0
-          )
-          throw new SwapAboveLimitError(swapInfo, nativeMaxAmount)
-        }
-
+        throwLimitError(request, text)
         throw new Error(
           `Swapuz call returned error code ${createOrderResponse.status}\n${text}`
         )
@@ -534,16 +546,21 @@ export function makeSwapuzPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
     // Try them all
     try {
       return await getQuote('fix')
-    } catch (e: unknown) {
-      if (e instanceof SwapuzOrderMismatchError) throw e
+    } catch (fixError: unknown) {
+      if (fixError instanceof SwapuzOrderMismatchError) throw fixError
       try {
         return await getQuote('float')
-      } catch (e2: unknown) {
+      } catch (floatError: unknown) {
         // Swapuz created the wrong order, which must not read as an ordinary
         // failure of the fixed rate.
-        if (e2 instanceof SwapuzOrderMismatchError) throw e2
-        // Should throw the fixed-rate error
-        throw e
+        if (floatError instanceof SwapuzOrderMismatchError) throw floatError
+        // An amount limit tells the user what to change, so it outranks any
+        // other failure. Otherwise the fixed-rate error is the one to show.
+        if (!isLimitError(fixError) && isLimitError(floatError)) {
+          throw floatError
+        }
+        log.warn('Swapuz: the floating rate failed too:', floatError)
+        throw fixError
       }
     }
   }
@@ -655,7 +672,7 @@ interface ApiResponse<T> {
 
 const asApiResponse = <T>(cleaner: Cleaner<T>): Cleaner<ApiResponse<T>> =>
   asObject({
-    result: asMaybe(cleaner),
+    result: asOptional(cleaner),
     status: asNumber
   })
 
@@ -664,7 +681,8 @@ const asGetRate = asObject({
   // amount: asNumber,
   // rate: asNumber,
   // withdrawFee: asNumber,
-  minAmount: asNumber
+  minAmount: asNumber,
+  maxAmount: asMaybe(asNumber)
 })
 
 const asSwapuzCoin = asObject({

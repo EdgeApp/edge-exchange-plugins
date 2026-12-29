@@ -218,6 +218,8 @@ interface FakeIo {
   log: FakeIoLog
   /** Error reply for a `/rate` call, given its query. By default it is ok. */
   rateError: (query: URLSearchParams) => string | undefined
+  /** The result of a `/rate` call that succeeds. */
+  rateLimits: { minAmount: number; maxAmount?: number }
   /** Swap the `/coins` reply for the next fetch. */
   catalog: CatalogReply
   /**
@@ -242,6 +244,7 @@ const makeFakeIo = (
     log: { uris: [], orderBodies: [], warnings: [], infos: [] },
     catalog,
     rateError: () => undefined,
+    rateLimits: { minAmount: 0.001 },
     orderEcho: () => ({}),
     plugin: (undefined as unknown) as EdgeSwapPlugin
   }
@@ -278,7 +281,7 @@ const makeFakeIo = (
           text: async () => text
         }
       }
-      return ok({ result: { minAmount: 0.001 }, status: 200 })
+      return ok({ result: io.rateLimits, status: 200 })
     }
 
     const body: Record<string, unknown> = JSON.parse(opts.body ?? '{}')
@@ -356,13 +359,18 @@ const fetchQuote = async (
 ): Promise<unknown> =>
   await plugin.fetchSwapQuote(request, undefined, { infoPayload: {} })
 
-const expectError = async (
-  promise: Promise<unknown>
-): Promise<{ name: string; message: string }> => {
+interface QuoteError {
+  name: string
+  message: string
+  nativeMax?: string
+  nativeMin?: string
+}
+
+const expectError = async (promise: Promise<unknown>): Promise<QuoteError> => {
   try {
     await promise
   } catch (error: unknown) {
-    return error as { name: string; message: string }
+    return error as QuoteError
   }
   throw new Error('Expected the quote to throw')
 }
@@ -856,6 +864,89 @@ describe('swapuz', function () {
 
     assert.equal(error.name, 'SwapuzOrderMismatchError')
     assert.equal(io.log.orderBodies[0].mode, 'float')
+  })
+
+  /** Quote with every `/rate` call in the given modes refused. */
+  const quoteRefused = async (
+    message: string,
+    modes: string[] = ['fix', 'float']
+  ): Promise<QuoteError> => {
+    const io = makeFakeIo()
+    io.rateError = query =>
+      modes.includes(query.get('mode') ?? '') ? message : 'Rate not Available'
+    return await expectError(fetchQuote(io.plugin, usdt0ToEth()))
+  }
+
+  it('reports the minimum Swapuz names', async function () {
+    const error = await quoteRefused(
+      'Amount to exchange is below the possible min amount to exchange, required 200.5'
+    )
+    assert.deepInclude(error, {
+      name: 'SwapBelowLimitError',
+      nativeMin: '200500000'
+    })
+  })
+
+  it('reports an amount above the maximum', async function () {
+    // The live reply, which names no amount.
+    const unnamed = await quoteRefused(
+      'Amount to exchange is above the effective maximum.'
+    )
+    assert.deepInclude(unnamed, { name: 'SwapAboveLimitError', nativeMax: '' })
+
+    const named = await quoteRefused(
+      'create order: USDT -> ETH amount > maxAmount  = 150 > 99.12345678'
+    )
+    assert.deepInclude(named, {
+      name: 'SwapAboveLimitError',
+      nativeMax: '99123456'
+    })
+  })
+
+  it('reports the maximum a rate reply carries', async function () {
+    const io = makeFakeIo()
+    io.rateLimits = { minAmount: 0.001, maxAmount: 99.5 }
+    const error = await expectError(fetchQuote(io.plugin, usdt0ToEth()))
+    assert.deepInclude(error, {
+      name: 'SwapAboveLimitError',
+      nativeMax: '99500000'
+    })
+    assert.lengthOf(io.log.orderBodies, 0)
+  })
+
+  it('prefers a floating-rate limit over another fixed-rate failure', async function () {
+    const error = await quoteRefused(
+      'Amount to exchange is above the effective maximum.',
+      ['float']
+    )
+    assert.equal(error.name, 'SwapAboveLimitError')
+  })
+
+  it('names the reply when a rate call fails', async function () {
+    const error = await quoteRefused('Rate not Available')
+    assert.include(error.message, '400')
+    assert.include(error.message, 'Rate not Available')
+  })
+
+  it('logs the floating-rate failure it does not show', async function () {
+    const io = makeFakeIo()
+    io.rateError = query =>
+      query.get('mode') === 'fix' ? 'Rate not Available' : undefined
+    io.orderEcho = () => ({ addressFrom: null })
+    const error = await expectError(fetchQuote(io.plugin, usdt0ToEth()))
+    assert.include(error.message, 'Rate not Available')
+    assert.isTrue(
+      io.log.warnings.some(line => line.includes('addressFrom')),
+      io.log.warnings.join()
+    )
+  })
+
+  it('names the field when an order reply cannot be read', async function () {
+    const io = makeFakeIo()
+    io.orderEcho = () => ({ addressFrom: null })
+    const error = await expectError(fetchQuote(io.plugin, usdt0ToEth()))
+    assert.notEqual(error.name, 'SwapCurrencyError')
+    assert.include(error.message, 'addressFrom')
   })
 
   it('refuses an order for another deposit amount', async function () {
