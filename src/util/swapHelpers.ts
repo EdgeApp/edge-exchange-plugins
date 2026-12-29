@@ -1,4 +1,4 @@
-import { add, div, mul, sub } from 'biggystring'
+import { add, ceil, div, floor, mul, sub } from 'biggystring'
 import {
   EdgeAssetActionType,
   EdgeCurrencyInfo,
@@ -322,7 +322,7 @@ export const customFeeCache = {
   }
 }
 
-interface AllCodes {
+export interface AllCodes {
   fromMainnetCode: string
   toMainnetCode: string
   fromCurrencyCode: string
@@ -594,7 +594,8 @@ const createEdgeIdToSwapIdMap = async (
   wallet: EdgeCurrencyWallet,
   chainCode: string | null,
   tickerSet: Array<{ tokenCode: string; contractAddress: string | null }>,
-  defaultSwapChainCodeTokenCodeMap: EdgeIdSwapIdMap = new Map()
+  defaultSwapChainCodeTokenCodeMap: EdgeIdSwapIdMap = new Map(),
+  rejected: Set<string> = new Set()
 ): Promise<EdgeIdSwapIdMap> => {
   const out: EdgeIdSwapIdMap = new Map(
     defaultSwapChainCodeTokenCodeMap.entries()
@@ -620,8 +621,9 @@ const createEdgeIdToSwapIdMap = async (
       try {
         const tokenId = await wallet.currencyConfig.getTokenId(fakeToken)
         tokenIdMap.set(tokenId, { chainCode, tokenCode })
-      } catch (e) {
-        // ignore tokens that fail validation
+      } catch (error: unknown) {
+        // A token that fails validation is left out of the map.
+        rejected.add(`${chainCode} ${tokenCode}: ${String(error)}`)
       }
     }
   }
@@ -630,12 +632,19 @@ const createEdgeIdToSwapIdMap = async (
   return out
 }
 
+const MAX_LOGGED_REJECTIONS = 5
+
+/**
+ * Find the provider's codes for both sides of a request. When the pair is not
+ * found, `onRejected` is told which catalog contracts the wallets refused.
+ */
 export const getChainAndTokenCodes = async (
   request: EdgeSwapRequest,
   swapInfo: EdgeSwapInfo,
   chainCodeTickerMap: ChainCodeTickerMap,
   MAINNET_CODE_TRANSCRIPTION: CurrencyPluginIdSwapChainCodeMap,
-  SPECIAL_MAINNET_CASES: EdgeIdSwapIdMap = new Map()
+  SPECIAL_MAINNET_CASES: EdgeIdSwapIdMap = new Map(),
+  onRejected?: (message: string) => void
 ): Promise<{
   fromCurrencyCode: string
   toCurrencyCode: string
@@ -643,6 +652,8 @@ export const getChainAndTokenCodes = async (
   toMainnetCode: string
 }> => {
   let supportedAssetsMap = new Map(SPECIAL_MAINNET_CASES)
+  // A set, because both wallets can be on one chain and refuse the same rows.
+  const rejected = new Set<string>()
 
   const fromPluginId = request.fromWallet.currencyInfo
     .pluginId as EdgeCurrencyPluginId
@@ -651,7 +662,8 @@ export const getChainAndTokenCodes = async (
     MAINNET_CODE_TRANSCRIPTION[fromPluginId],
     chainCodeTickerMap.get(MAINNET_CODE_TRANSCRIPTION[fromPluginId] ?? '') ??
       [],
-    supportedAssetsMap
+    supportedAssetsMap,
+    rejected
   )
 
   const toPluginId = request.toWallet.currencyInfo
@@ -660,7 +672,8 @@ export const getChainAndTokenCodes = async (
     request.toWallet,
     MAINNET_CODE_TRANSCRIPTION[toPluginId],
     chainCodeTickerMap.get(MAINNET_CODE_TRANSCRIPTION[toPluginId] ?? '') ?? [],
-    supportedAssetsMap
+    supportedAssetsMap,
+    rejected
   )
 
   const fromCodes = supportedAssetsMap
@@ -670,6 +683,14 @@ export const getChainAndTokenCodes = async (
   const toCodes = supportedAssetsMap.get(toPluginId)?.get(request.toTokenId)
 
   if (fromCodes == null || toCodes == null) {
+    if (onRejected != null && rejected.size > 0) {
+      const shown = [...rejected].slice(0, MAX_LOGGED_REJECTIONS)
+      onRejected(
+        `${swapInfo.displayName}: the wallet rejected ${
+          rejected.size
+        } contracts: ${shown.join(', ')}`
+      )
+    }
     throw new SwapCurrencyError(swapInfo, request)
   }
 
@@ -774,4 +795,25 @@ export const NATIVE_ERC20_INTERFACES: {
     contractAddress: '0x3600000000000000000000000000000000000000',
     multiplier: '1000000'
   }
+}
+
+/**
+ * Convert a deposit-side limit from a provider's denomination to the native
+ * units Edge's limit errors carry. `denominationToNative` is a plain multiply,
+ * so a bound with more decimals than the asset's denomination lands on a
+ * fractional value, and native amounts must be integer atomic units. Each bound
+ * rounds inward, minimums up and maximums down, so the rounding never widens
+ * the range past what the provider accepts.
+ */
+export const toNativeLimit = (
+  request: EdgeSwapRequestPlugin,
+  amount: string,
+  bound: 'min' | 'max'
+): string => {
+  const native = denominationToNative(
+    request.fromWallet,
+    amount,
+    request.fromTokenId
+  )
+  return bound === 'min' ? ceil(native, 0) : floor(native, 0)
 }
