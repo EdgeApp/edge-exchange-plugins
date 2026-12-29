@@ -3,6 +3,9 @@
 ## Unreleased
 
 - fixed: (Swapuz) Legacy Optimism USDT no longer quotes as the USDT0 that Swapuz lists under the same ticker
+- fixed: (Swapuz) Report amounts above the limit as limit errors
+- fixed: (Swapuz) Reverse quotes between assets with different decimals
+- fixed: (Swapuz) Refund Zcash swaps to a transparent address
 
 ## 2.65.1 (2026-12-27)
 

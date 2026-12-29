@@ -260,6 +260,14 @@ export function makeSwapuzPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
   let refreshing: Promise<void> | undefined
   let lastProblems = ''
 
+  // The same refusal repeats on every quote, so each message is logged once.
+  const loggedRejections = new Set<string>()
+  const logRejected = (message: string): void => {
+    if (loggedRejections.has(message)) return
+    loggedRejections.add(message)
+    log(message)
+  }
+
   const fetchCatalog = async (): Promise<unknown> => {
     const response = await fetchCors(uri + 'coins', { headers })
     if (!response.ok) {
@@ -612,7 +620,9 @@ export function makeSwapuzPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
         requestTop,
         swapInfo,
         hasTokenLeg ? chainCodeTickerMap : new Map(),
-        MAINNET_CODE_TRANSCRIPTION
+        MAINNET_CODE_TRANSCRIPTION,
+        undefined,
+        logRejected
       )
 
       if (quoteFor !== 'to') {

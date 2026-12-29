@@ -984,6 +984,56 @@ describe('swapuz', function () {
     })
   })
 
+  it('logs the contracts a wallet rejects when the pair fails', async function () {
+    const io = makeFakeIo()
+    const base = makeOptimismWallet()
+    const fromWallet: EdgeCurrencyWallet = {
+      ...base,
+      currencyConfig: {
+        ...base.currencyConfig,
+        getTokenId: async () => {
+          throw new Error('ErrorInvalidContractAddress')
+        }
+      }
+    }
+    for (let i = 0; i < 2; ++i) {
+      const error = await expectError(
+        fetchQuote(io.plugin, { ...usdt0ToEth(), fromWallet })
+      )
+      assert.equal(error.name, 'SwapCurrencyError')
+    }
+
+    // Logged once, however often the pair is asked for.
+    const lines = io.log.infos.filter(line =>
+      line.includes('OPTIMISM USDT: Error: ErrorInvalidContractAddress')
+    )
+    assert.lengthOf(lines, 1)
+  })
+
+  it('counts a contract once when both wallets are on its chain', async function () {
+    const io = makeFakeIo()
+    io.catalog = {
+      kind: 'ok',
+      coins: makeCatalog([{ shortName: 'OPTIMISM', smartContract: 'bad' }])
+    }
+    await expectError(
+      fetchQuote(
+        io.plugin,
+        makeRequest(
+          makeOptimismWallet(),
+          USDT0_TOKEN_ID,
+          makeOptimismWallet(),
+          null,
+          '100000000'
+        )
+      )
+    )
+    assert.isTrue(
+      io.log.infos.some(line => line.includes('rejected 1 contracts')),
+      io.log.infos.join()
+    )
+  })
+
   /** Quote with every `/rate` call in the given modes refused. */
   const quoteRefused = async (
     message: string,
