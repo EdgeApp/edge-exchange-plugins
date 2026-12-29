@@ -53,7 +53,7 @@ import {
   nativeToDenomination,
   promiseWithTimeout
 } from '../../util/utils'
-import { EdgeSwapRequestPlugin } from '../types'
+import { EdgeSwapRequestPlugin, StringMap } from '../types'
 
 const pluginId = 'swapuz'
 
@@ -70,6 +70,11 @@ const asInitOptions = asObject({
 
 const orderUri = 'https://swapuz.com/order/'
 const uri = 'https://api.swapuz.com/api/home/v1/'
+
+/** The address type Swapuz can refund to. ZEC is not offered as a payout. */
+const addressTypeMap: StringMap = {
+  zcash: 'transparentAddress'
+}
 
 const INVALID_TOKEN_IDS: InvalidTokenIds = {
   from: {
@@ -332,7 +337,7 @@ export function makeSwapuzPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
 
     // Grab addresses:
     const [fromAddress, toAddress] = await Promise.all([
-      getAddress(fromWallet),
+      getAddress(fromWallet, addressTypeMap[fromWallet.currencyInfo.pluginId]),
       getAddress(toWallet)
     ])
 

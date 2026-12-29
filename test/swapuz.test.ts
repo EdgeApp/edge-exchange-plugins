@@ -959,6 +959,31 @@ describe('swapuz', function () {
     assert.deepEqual(io.log.uris, [])
   })
 
+  it('names the transparent address for Zcash refunds', async function () {
+    const io = makeFakeIo()
+    const zcashWallet: EdgeCurrencyWallet = {
+      ...makeFakeWallet({
+        pluginId: 'zcash',
+        currencyCode: 'ZEC',
+        address: 'u1unified',
+        multiplier: '100000000'
+      }),
+      getAddresses: async () => [
+        { addressType: 'unifiedAddress', publicAddress: 'u1unified' },
+        { addressType: 'transparentAddress', publicAddress: 't1transparent' }
+      ]
+    }
+    await fetchQuote(
+      io.plugin,
+      makeRequest(zcashWallet, null, makeEthWallet(), null, '100000000')
+    )
+
+    assert.deepInclude(io.log.orderBodies[0], {
+      addressUserFrom: 't1transparent',
+      addressRefund: 't1transparent'
+    })
+  })
+
   /** Quote with every `/rate` call in the given modes refused. */
   const quoteRefused = async (
     message: string,
