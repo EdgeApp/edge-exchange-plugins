@@ -60,13 +60,15 @@ const makeFakeWallet = (opts: FakeWalletOpts): EdgeCurrencyWallet => {
       return [{ addressType: 'publicAddress', publicAddress: address }]
     },
     // Rejects what the Solana engine rejects: a spend target that is not a
-    // base58 address, or one that is the wallet itself.
+    // base58 address, or one that is the wallet itself unless checks are off.
     async makeSpend(spendInfo: EdgeSpendInfo): Promise<EdgeTransaction> {
       const { publicAddress = '' } = spendInfo.spendTargets[0]
       if (!BASE58_ADDRESS.test(publicAddress)) {
         throw new Error('Non-base58 character')
       }
-      if (publicAddress === address) throw new Error('SpendToSelfError')
+      if (publicAddress === address && spendInfo.skipChecks !== true) {
+        throw new Error('SpendToSelfError')
+      }
       spendLog.push(spendInfo)
       return ({
         networkFee: '5000',
@@ -132,6 +134,7 @@ describe('lifi swaps from a Solana source', function () {
         publicAddress: SOLANA_SYSTEM_PROGRAM
       }
     ])
+    assert.equal(spendInfo.skipChecks, false)
     assert.deepEqual(spendInfo.otherParams, {
       unsignedTx: solToPol.transactionRequest.data
     })
@@ -171,7 +174,8 @@ describe('lifi swaps from a Solana source', function () {
     assert.deepEqual(spendInfo.spendTargets, [
       {
         nativeAmount: usdcToBaseUsdc.estimate.fromAmount,
-        publicAddress: SOLANA_USDC
+        // The mint has no token account, and the engine would charge its rent:
+        publicAddress: SOLANA_ADDRESS
       }
     ])
     assert.deepEqual(spendInfo.otherParams, {

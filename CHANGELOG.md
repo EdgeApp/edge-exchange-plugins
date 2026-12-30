@@ -6,6 +6,7 @@
 - changed: (LI.FI) Skip routes whose failed destination swap would leave a token Edge does not show, retrying once without that bridge
 - changed: (LI.FI) Show the route and the fallback token in the swap's transaction notes
 - fixed: (LI.FI) Show amount limit and unsupported pair errors when LI.FI refuses a quote for those reasons
+- fixed: (LI.FI) Swaps from a Solana token no longer need extra SOL for a token account that the swap does not open
 
 ## 2.64.0 (2026-11-19)
 

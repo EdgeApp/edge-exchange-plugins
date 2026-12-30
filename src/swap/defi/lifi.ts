@@ -896,15 +896,19 @@ export function makeLifiPlugin(opts: EdgeCorePluginOptions): EdgeSwapPlugin {
           spendTargets: [
             {
               nativeAmount: fromAmount,
-              // The engine signs the prebuilt `unsignedTx` and only checks
-              // balances against this target, so it has to be a Solana
-              // address other than the wallet's own. No address in the quote
-              // is one on every route, so use the asset's own address: the
-              // system program for SOL, or the mint for a token.
-              publicAddress: from.address
+              // The engine signs the prebuilt `unsignedTx`, and uses this
+              // target only to price the spend and check balances. It charges
+              // rent for a target without a token account. A token targets our
+              // own address, which has one. SOL needs no token account, and
+              // targets the system program:
+              publicAddress:
+                request.fromTokenId == null ? from.address : fromAddress
             }
           ],
           otherParams: { unsignedTx: data },
+          // The engine refuses our own address otherwise. It still checks the
+          // token and SOL balances:
+          skipChecks: request.fromTokenId != null,
           memos: [],
           networkFeeOption: 'high',
           assetAction: {
