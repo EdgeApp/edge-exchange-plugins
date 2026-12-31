@@ -147,9 +147,11 @@ export const USDC_TOKEN_ID = 'a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48'
 /** An EVM wallet that lists USDC. */
 export const makeUsdcWallet = (
   opts: Omit<FakeWalletOpts, 'tokens'> = {},
-  address: string = ETH_ADDRESS
+  address: string = ETH_ADDRESS,
+  pluginId: string = 'ethereum',
+  currencyCode: string = 'ETH'
 ): EdgeCurrencyWallet =>
-  makeFakeWallet('ethereum', 'ETH', address, '1000000000000000000', {
+  makeFakeWallet(pluginId, currencyCode, address, '1000000000000000000', {
     ...opts,
     tokens: {
       [USDC_TOKEN_ID]: makeFakeToken('USDC', `0x${USDC_TOKEN_ID}`, '1000000')
