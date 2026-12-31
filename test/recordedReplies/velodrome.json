@@ -1,0 +1,38 @@
+{
+  "gasPrice": "0xf56ca",
+  "ethToOp": {
+    "amountIn": "100000000000000000",
+    "v1Stable": "2212536738566318391",
+    "v1Volatile": "2368619015955569598582",
+    "v2Stable": "219432845764038233014",
+    "v2Volatile": "2530669865469536083961"
+  },
+  "opToEth": {
+    "amountIn": "100000000000000000000",
+    "v1Stable": "30520838948274",
+    "v1Volatile": "3900079878750348",
+    "v2Stable": "2375198818104243",
+    "v2Volatile": "3892584873167641"
+  },
+  "opToUsdce": {
+    "amountIn": "100000000000000000000",
+    "v1Stable": "5806135",
+    "v1Volatile": "6224712",
+    "v2Stable": "5549117",
+    "v2Volatile": "6206670"
+  },
+  "ethToUsdc": {
+    "amountIn": "100000000000000000",
+    "v1Stable": "0",
+    "v1Volatile": "0",
+    "v2Stable": "15834913",
+    "v2Volatile": "137637451"
+  },
+  "oneEthToUsdc": {
+    "amountIn": "1000000000000000000",
+    "v1Stable": "0",
+    "v1Volatile": "0",
+    "v2Stable": "20795314",
+    "v2Volatile": "637026634"
+  }
+}

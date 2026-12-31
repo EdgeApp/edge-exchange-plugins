@@ -61,7 +61,8 @@ export const makeFakeWallet = (
     denominations: [{ name: currencyCode, multiplier }]
   }
   return ({
-    id: `${pluginId}-wallet`,
+    // Two wallets on one chain are different wallets:
+    id: `${pluginId}-${address}`,
     balanceMap: balances,
     currencyInfo,
     currencyConfig: {
@@ -81,6 +82,9 @@ export const makeFakeWallet = (
     },
     async getAddresses() {
       return [{ addressType: 'publicAddress', publicAddress: address }]
+    },
+    async getReceiveAddress() {
+      return { publicAddress: address }
     },
     async getMaxSpendable(spendInfo: EdgeSpendInfo): Promise<string> {
       const balance = balances.get(spendInfo.tokenId) ?? '0'
@@ -133,3 +137,21 @@ export const makeBtcToEthRequest = (
   nativeAmount: quoteFor === 'from' ? '1000000' : '200000000000000000',
   quoteFor
 })
+
+/** A second wallet's address, to tell a payout from a refund. */
+export const PAYOUT_ADDRESS = '0x1b2c3D4E5f60718293A4B5C6D7e8F90123456789'
+
+/** USDC on Ethereum, a token with 6 decimals. */
+export const USDC_TOKEN_ID = 'a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48'
+
+/** An EVM wallet that lists USDC. */
+export const makeUsdcWallet = (
+  opts: Omit<FakeWalletOpts, 'tokens'> = {},
+  address: string = ETH_ADDRESS
+): EdgeCurrencyWallet =>
+  makeFakeWallet('ethereum', 'ETH', address, '1000000000000000000', {
+    ...opts,
+    tokens: {
+      [USDC_TOKEN_ID]: makeFakeToken('USDC', `0x${USDC_TOKEN_ID}`, '1000000')
+    }
+  })
