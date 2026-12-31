@@ -51,5 +51,37 @@
       "depositAddress": "bc1qexolixdepositaddress0000000000000000000",
       "depositExtraId": null
     }
+  },
+  "rateFromBelowMin": {
+    "status": 422,
+    "body": {
+      "fromAmount": 0.00001,
+      "toAmount": 0,
+      "message": "Amount to exchange is below the possible min amount to exchange",
+      "minAmount": 0.00099297,
+      "maxAmount": 10
+    }
+  },
+  "rateToBelowMin": {
+    "status": 422,
+    "body": {
+      "fromAmount": 0.00003324,
+      "toAmount": 0,
+      "message": "Amount to exchange is below the possible min amount to exchange",
+      "minAmount": 0.00099301,
+      "withdrawMin": 0.02987395,
+      "maxAmount": 10,
+      "withdrawMax": 300.8423729
+    }
+  },
+  "rateFromAboveMax": {
+    "status": 422,
+    "body": {
+      "fromAmount": 100,
+      "toAmount": 0,
+      "message": "Amount to exchange is higher the possible max amount to exchange",
+      "minAmount": 0.00099267,
+      "maxAmount": 10
+    }
   }
 }

@@ -112,6 +112,19 @@ export const makeFakeOpts = (
   } as unknown) as EdgeCorePluginOptions
 }
 
+/**
+ * Loads a second copy of a module, for a plugin that keeps its partner's asset
+ * list there: another test may already have filled the first copy. `path` is a
+ * full path, from `require.resolve`.
+ */
+export const requireFresh = (path: string): any => {
+  const loaded = require.cache[path]
+  delete require.cache[path] // eslint-disable-line
+  const fresh = require(path) // eslint-disable-line
+  require.cache[path] = loaded
+  return fresh
+}
+
 /** The error a quote fails with. Fails the test if the quote succeeds. */
 export const getQuoteError = async (
   promise: Promise<unknown>

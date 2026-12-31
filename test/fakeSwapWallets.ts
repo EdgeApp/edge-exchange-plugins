@@ -1,4 +1,4 @@
-import { sub } from 'biggystring'
+import { add, sub } from 'biggystring'
 import {
   EdgeCurrencyWallet,
   EdgeSpendInfo,
@@ -155,3 +155,86 @@ export const makeUsdcWallet = (
       [USDC_TOKEN_ID]: makeFakeToken('USDC', `0x${USDC_TOKEN_ID}`, '1000000')
     }
   })
+
+/** Where a partner takes the deposit of `makeUsdcToBtcRequest`. */
+export const TOKEN_DEPOSIT_ADDRESS =
+  '0x5555555555555555555555555555555555555555'
+
+/**
+ * A USDC to BTC swap request: 250 USDC for a `from` quote, or 0.005 BTC for a
+ * `to` quote. `fromWalletOpts` are the Ethereum wallet's options.
+ */
+export const makeUsdcToBtcRequest = (
+  quoteFor: 'from' | 'to',
+  fromWalletOpts?: Omit<FakeWalletOpts, 'tokens'>
+): EdgeSwapRequest => ({
+  fromWallet: makeUsdcWallet(fromWalletOpts),
+  fromTokenId: USDC_TOKEN_ID,
+  toWallet: makeFakeWallet('bitcoin', 'BTC', BTC_ADDRESS, '100000000'),
+  toTokenId: null,
+  nativeAmount: quoteFor === 'from' ? '250000000' : '500000',
+  quoteFor
+})
+
+/** A swap of 0.01 BTC to USDC, whose payout has 6 decimals. */
+export const makeBtcToUsdcRequest = (
+  fromWalletOpts?: FakeWalletOpts
+): EdgeSwapRequest => ({
+  ...makeBtcToEthRequest('from', fromWalletOpts),
+  toWallet: makeUsdcWallet(),
+  toTokenId: USDC_TOKEN_ID
+})
+
+export const ZCASH_TRANSPARENT_ADDRESS = 't1testtransparentaddress00000000000'
+
+/** A Zcash wallet, which lists its unified address first. */
+export const makeZcashWallet = (opts?: FakeWalletOpts): EdgeCurrencyWallet => ({
+  ...makeFakeWallet('zcash', 'ZEC', 'u1testunifiedaddress', '100000000', opts),
+  async getAddresses() {
+    return [
+      { addressType: 'unifiedAddress', publicAddress: 'u1testunifiedaddress' },
+      {
+        addressType: 'transparentAddress',
+        publicAddress: ZCASH_TRANSPARENT_ADDRESS
+      }
+    ]
+  }
+})
+
+/** Where a partner takes the deposit of `makeXrpToEthRequest`. */
+export const XRP_DEPOSIT_ADDRESS = 'rPartnerDepositAddress000000000000'
+
+/** A swap of 2.5 XRP to ETH, whose deposit can need a tag. */
+export const makeXrpToEthRequest = (
+  fromWalletOpts?: FakeWalletOpts
+): EdgeSwapRequest => ({
+  ...makeBtcToEthRequest('from'),
+  fromWallet: makeFakeWallet(
+    'ripple',
+    'XRP',
+    'rTestRefundAddress0000000000000000',
+    '1000000',
+    fromWalletOpts
+  ),
+  nativeAmount: '2500000'
+})
+
+/** The network fee of `makeMaxBtcToEthRequest`. */
+const MAX_REQUEST_FEE = '1700'
+
+/**
+ * A MAX swap of BTC to ETH. The balance is `spendable`, 0.01 BTC by default,
+ * plus the network fee.
+ */
+export const makeMaxBtcToEthRequest = (
+  spendLog?: EdgeSpendInfo[],
+  spendable: string = '1000000'
+): EdgeSwapRequest => ({
+  ...makeBtcToEthRequest('from', {
+    balances: new Map([[null, add(spendable, MAX_REQUEST_FEE)]]),
+    networkFee: MAX_REQUEST_FEE,
+    spendLog
+  }),
+  nativeAmount: '0',
+  quoteFor: 'max'
+})
