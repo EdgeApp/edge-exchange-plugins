@@ -37,6 +37,16 @@ export const getQuery = ({ uri }: SentRequest): { [key: string]: string } => {
 
 const unexpectedRequests: string[] = []
 
+/** Notes a request no route answers, for `assertNoUnexpectedRequests`. */
+export const noteUnexpectedRequest = (
+  target: string,
+  error: unknown
+): Error => {
+  const message = `Unexpected request to ${target}: ${String(error)}`
+  unexpectedRequests.push(message)
+  return new Error(message)
+}
+
 /**
  * A `fetch` that answers from `route` and never reaches the network. Records
  * every request in `sent`, without its headers.
@@ -55,9 +65,7 @@ export const makeFakeFetch = (
     if (found == null) throw new Error('the route has no reply')
     reply = found
   } catch (error: unknown) {
-    const message = `Unexpected request to ${uri}: ${String(error)}`
-    unexpectedRequests.push(message)
-    throw new Error(message)
+    throw noteUnexpectedRequest(uri, error)
   }
   const { status } = reply
   return ({
@@ -69,9 +77,10 @@ export const makeFakeFetch = (
 }
 
 /**
- * Fails if any fake `fetch` received a request its route did not answer or
- * threw on. Run it in `afterEach`: several plugins catch a failed request and
- * carry on, so the error the fake throws does not always fail the test.
+ * Fails if any fake `fetch`, or the fake JSON-RPC in `fakeRpc.ts`, received a
+ * request its route did not answer or threw on. Run it in `afterEach`: several
+ * plugins catch a failed request and carry on, so the error the fake throws
+ * does not always fail the test.
  */
 export const assertNoUnexpectedRequests = (): void => {
   const messages = unexpectedRequests.splice(0)
@@ -101,6 +110,19 @@ export const makeFakeOpts = (
     io: { fetch, fetchCors: fetch },
     log
   } as unknown) as EdgeCorePluginOptions
+}
+
+/**
+ * Loads a second copy of a module, for a plugin that keeps its partner's asset
+ * list there: another test may already have filled the first copy. `path` is a
+ * full path, from `require.resolve`.
+ */
+export const requireFresh = (path: string): any => {
+  const loaded = require.cache[path]
+  delete require.cache[path] // eslint-disable-line
+  const fresh = require(path) // eslint-disable-line
+  require.cache[path] = loaded
+  return fresh
 }
 
 /** The error a quote fails with. Fails the test if the quote succeeds. */

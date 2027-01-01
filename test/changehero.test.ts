@@ -1,14 +1,30 @@
+import { ceil, floor } from 'biggystring'
 import { assert } from 'chai'
-import { EdgeCurrencyWallet, EdgeSpendInfo } from 'edge-core-js/types'
+import {
+  asMaybeSwapAboveLimitError,
+  asMaybeSwapBelowLimitError,
+  EdgeCurrencyWallet,
+  EdgeSpendInfo,
+  EdgeSwapPlugin,
+  EdgeSwapRequest
+} from 'edge-core-js/types'
 import { afterEach, describe, it } from 'mocha'
 
 import { makeChangeHeroPlugin } from '../src/swap/central/changehero'
 import { makeLifiPlugin } from '../src/swap/defi/lifi'
+import { nativeToDenomination } from '../src/util/swapHelpers'
 import {
   BTC_ADDRESS,
   ETH_ADDRESS,
   makeBtcToEthRequest,
-  makeFakeWallet
+  makeBtcToUsdcRequest,
+  makeFakeWallet,
+  makeMaxBtcToEthRequest,
+  makeUsdcToBtcRequest,
+  makeXrpToEthRequest,
+  TOKEN_DEPOSIT_ADDRESS,
+  USDC_TOKEN_ID,
+  XRP_DEPOSIT_ADDRESS
 } from './fakeSwapWallets'
 import {
   assertNoUnexpectedRequests,
@@ -16,12 +32,14 @@ import {
   getQuoteError,
   makeFakeFetch,
   makeFakeOpts,
+  RecordedReply,
   ReplyRoute,
+  requireFresh,
   routeInfoServer,
   SentRequest
 } from './recordedReplies'
 // Recorded on 2026-12-18 and trimmed to the rows used, with the rate ids
-// replaced. The orders are hand-written.
+// replaced. The orders and the USDC row are hand-written.
 import changeheroReplies from './recordedReplies/changehero.json'
 // Hand-written in the shape of `lifiArcQuotes.json`: LI.FI no longer serves
 // Fantom, so there is no live quote to record.
@@ -59,6 +77,53 @@ const makeMaxWallet = (spendLog?: EdgeSpendInfo[]): EdgeCurrencyWallet =>
 
 // Not the Ethereum wallet's address, so the tests can tell the two apart:
 const FTM_ADDRESS = '0x1B2c3D4e5F60718293a4B5c6D7e8F90123456789'
+
+/** The recorded assets and rate, with a hand-written order reply. */
+const makeOrderRoute = (order?: RecordedReply): ReplyRoute => (uri, body) =>
+  body.method === 'createFixTransaction' ? order : route(uri, body)
+
+const makeOrder = (fields: object): RecordedReply => ({
+  status: 200,
+  body: { result: { ...changeheroReplies.orderTo.body.result, ...fields } }
+})
+
+/** The plugin with no asset list loaded yet. */
+const makeFreshPlugin: typeof makeChangeHeroPlugin = opts =>
+  requireFresh(
+    require.resolve('../src/swap/central/changehero')
+  ).makeChangeHeroPlugin(opts)
+
+const quoteWith = async (
+  route: ReplyRoute,
+  request: EdgeSwapRequest,
+  sent: SentRequest[] = []
+): ReturnType<EdgeSwapPlugin['fetchSwapQuote']> =>
+  await makeChangeHeroPlugin(
+    makeFakeOpts(makeFakeFetch(route, sent), INIT_OPTIONS)
+  ).fetchSwapQuote(request, undefined, { infoPayload: {} })
+
+// An amount just outside each limit of the recorded BTC to ETH rate:
+const limitCases = [
+  { quoteFor: 'from', isMin: true, limit: '77665', outside: '77664' },
+  { quoteFor: 'from', isMin: false, limit: '308882572', outside: '308882573' },
+  {
+    quoteFor: 'to',
+    isMin: true,
+    limit: '23744323050000000',
+    outside: '23744323049999999'
+  },
+  {
+    quoteFor: 'to',
+    isMin: false,
+    limit: '94434564816000019500',
+    outside: '94434564816000019501'
+  }
+] as const
+
+const getLimit = (error: Error): string =>
+  asMaybeSwapBelowLimitError(error)?.nativeMin ??
+  asMaybeSwapAboveLimitError(error)?.nativeMax ??
+  assert.fail(`not a limit error: ${String(error)}`)
 
 describe('changehero', function () {
   afterEach(assertNoUnexpectedRequests)
@@ -269,5 +334,289 @@ describe('changehero', function () {
       })
     )
     assert.equal(error.name, 'SwapCurrencyError', error.message)
+  })
+
+  it('reports all four limits, and quotes just inside each', async function () {
+    for (const { quoteFor, isMin, limit, outside } of limitCases) {
+      const name = `${quoteFor} ${limit}`
+      const spendLog: EdgeSpendInfo[] = []
+      const sent: SentRequest[] = []
+      const request = makeBtcToEthRequest(quoteFor, { spendLog })
+      const error = await getQuoteError(
+        quoteWith(makeOrderRoute(), { ...request, nativeAmount: outside }, sent)
+      )
+      const reported = isMin
+        ? asMaybeSwapBelowLimitError(error)
+        : asMaybeSwapAboveLimitError(error)
+      assert.equal(reported?.direction, quoteFor, `${name}: ${error.name}`)
+      // Rounded, because the plugin reports fractions of a satoshi. The
+      // skipped test below covers that.
+      const nativeLimit = getLimit(error)
+      assert.equal(
+        isMin ? ceil(nativeLimit, 0) : floor(nativeLimit, 0),
+        limit,
+        name
+      )
+      assert.deepEqual(getCalls(sent, 'createFixTransaction'), [], name)
+      assert.deepEqual(spendLog, [], name)
+
+      const large = nativeToDenomination(
+        quoteFor === 'from' ? request.fromWallet : request.toWallet,
+        limit,
+        null
+      )
+      const [asked, held] =
+        quoteFor === 'from'
+          ? ['amount', 'amountExpectedFrom']
+          : ['amountTo', 'amountExpectedTo']
+      const quote = await quoteWith(
+        makeOrderRoute(makeOrder({ [held]: large })),
+        { ...request, nativeAmount: limit },
+        sent
+      )
+      const [order] = getCalls(sent, 'createFixTransaction')
+      assert.equal(order.body.params[asked], large, name)
+      assert.equal(
+        quoteFor === 'from' ? quote.fromNativeAmount : quote.toNativeAmount,
+        limit,
+        name
+      )
+      assert.equal(spendLog.length, 1, name)
+      assert.equal(
+        spendLog[0].spendTargets[0].nativeAmount,
+        quote.fromNativeAmount,
+        name
+      )
+    }
+  })
+
+  // Skipped until this is fixed:
+  // https://github.com/EdgeApp/edge-exchange-plugins/issues/548
+  it.skip('reports limits in whole native units', async function () {
+    for (const { quoteFor, limit, outside } of limitCases) {
+      const error = await getQuoteError(
+        quoteWith(makeOrderRoute(), {
+          ...makeBtcToEthRequest(quoteFor),
+          nativeAmount: outside
+        })
+      )
+      assert.equal(getLimit(error), limit)
+    }
+  })
+
+  it('pays a token swap in the token', async function () {
+    const usdcRate = {
+      status: 200,
+      body: {
+        result: [
+          {
+            id: 'rate-1',
+            minFrom: '1',
+            maxFrom: '9000',
+            minTo: '0',
+            maxTo: '1'
+          }
+        ]
+      }
+    }
+    const order = makeOrder({
+      amountExpectedFrom: '250',
+      amountExpectedTo: '0.005',
+      payinAddress: TOKEN_DEPOSIT_ADDRESS
+    })
+    const spendLog: EdgeSpendInfo[] = []
+    const sent: SentRequest[] = []
+    const quote = await quoteWith(
+      (uri, body) =>
+        body.method === 'getFixRate'
+          ? usdcRate
+          : makeOrderRoute(order)(uri, body),
+      makeUsdcToBtcRequest('from', { networkFee: '1700', spendLog }),
+      sent
+    )
+    assert.equal(quote.fromNativeAmount, '250000000')
+    assert.equal(quote.toNativeAmount, '500000')
+    assert.equal(quote.networkFee.nativeAmount, '1700')
+    const orders = getCalls(sent, 'createFixTransaction')
+    assert.equal(orders.length, 1)
+    assert.deepInclude(orders[0].body.params, {
+      amount: '250',
+      from: 'USDC',
+      to: 'BTC',
+      chainFrom: 'ethereum',
+      chainTo: 'bitcoin',
+      address: BTC_ADDRESS,
+      refundAddress: ETH_ADDRESS
+    })
+    assert.deepEqual(
+      spendLog.map(({ memos, spendTargets, tokenId }) => ({
+        memos,
+        spendTargets,
+        tokenId
+      })),
+      [
+        {
+          memos: [],
+          tokenId: USDC_TOKEN_ID,
+          spendTargets: [
+            { nativeAmount: '250000000', publicAddress: TOKEN_DEPOSIT_ADDRESS }
+          ]
+        }
+      ]
+    )
+  })
+
+  it('shows a token payout in the decimals of the token', async function () {
+    const sent: SentRequest[] = []
+    const quote = await quoteWith(
+      makeOrderRoute(
+        makeOrder({
+          amountExpectedFrom: '0.01',
+          amountExpectedTo: '449.123456'
+        })
+      ),
+      makeBtcToUsdcRequest(),
+      sent
+    )
+    assert.equal(quote.fromNativeAmount, '1000000')
+    assert.equal(quote.toNativeAmount, '449123456')
+    const [order] = getCalls(sent, 'createFixTransaction')
+    assert.deepInclude(order.body.params, {
+      from: 'BTC',
+      to: 'USDC',
+      chainFrom: 'bitcoin',
+      chainTo: 'ethereum'
+    })
+  })
+
+  it('sends the deposit tag as a memo', async function () {
+    const spendLog: EdgeSpendInfo[] = []
+    const quote = await quoteWith(
+      makeOrderRoute(
+        makeOrder({
+          amountExpectedFrom: '2.5',
+          payinAddress: XRP_DEPOSIT_ADDRESS,
+          payinExtraId: '104729'
+        })
+      ),
+      makeXrpToEthRequest({ networkFee: '12', spendLog })
+    )
+    assert.equal(quote.networkFee.nativeAmount, '12')
+    assert.closeTo(
+      quote.expirationDate?.valueOf() ?? 0,
+      Date.now() + 60000,
+      5000
+    )
+    assert.deepEqual(
+      spendLog.map(({ memos, spendTargets }) => ({ memos, spendTargets })),
+      [
+        {
+          memos: [{ type: 'number', value: '104729' }],
+          spendTargets: [
+            {
+              nativeAmount: '2500000',
+              publicAddress: XRP_DEPOSIT_ADDRESS
+            }
+          ]
+        }
+      ]
+    )
+  })
+
+  it('makes no spend when the order fails', async function () {
+    const spendLog: EdgeSpendInfo[] = []
+    const request = makeBtcToEthRequest('from', { spendLog })
+    const refused = await getQuoteError(
+      quoteWith(
+        makeOrderRoute({
+          status: 200,
+          body: { error: { code: -32603, message: 'Rate has expired' } }
+        }),
+        request
+      )
+    )
+    assert.equal(refused.name, 'Error')
+    assert.include(refused.message, 'Rate has expired')
+    const failed = await getQuoteError(
+      quoteWith(makeOrderRoute({ status: 503, body: 'Try later' }), request)
+    )
+    assert.include(failed.message, 'error code 503')
+    assert.deepEqual(spendLog, [])
+  })
+
+  it('shows what the wallet pays when the order asks for less', async function () {
+    const spendLog: EdgeSpendInfo[] = []
+    const quote = await quoteWith(
+      makeOrderRoute(
+        makeOrder({ amountExpectedFrom: '0.008', amountExpectedTo: 0.25 })
+      ),
+      makeBtcToEthRequest('from', { spendLog })
+    )
+    assert.equal(quote.fromNativeAmount, '800000')
+    assert.equal(quote.toNativeAmount, '250000000000000000')
+    assert.deepEqual(
+      spendLog.map(spendInfo => spendInfo.spendTargets),
+      [
+        [
+          {
+            nativeAmount: '800000',
+            publicAddress: changeheroReplies.orderTo.body.result.payinAddress
+          }
+        ]
+      ]
+    )
+  })
+
+  // Skipped until this is fixed:
+  // https://github.com/EdgeApp/edge-exchange-plugins/issues/548
+  it.skip('spends whole native units', async function () {
+    const spendLog: EdgeSpendInfo[] = []
+    await quoteWith(
+      makeOrderRoute(makeOrder({ amountExpectedFrom: '0.0066888899' })),
+      makeBtcToEthRequest('to', { spendLog })
+    )
+    assert.match(spendLog[0].spendTargets[0].nativeAmount ?? '', /^\d+$/)
+  })
+
+  // Skipped until this is fixed:
+  // https://github.com/EdgeApp/edge-exchange-plugins/issues/555
+  it.skip('takes a numeric deposit tag, and ignores a blank one', async function () {
+    const spendLog: EdgeSpendInfo[] = []
+    for (const payinExtraId of [104729, '']) {
+      await quoteWith(
+        makeOrderRoute(makeOrder({ amountExpectedFrom: '2.5', payinExtraId })),
+        makeXrpToEthRequest({ spendLog })
+      )
+    }
+    assert.deepEqual(
+      spendLog.map(({ memos }) => memos),
+      [[{ type: 'number', value: '104729' }], []]
+    )
+  })
+
+  // Skipped until this is fixed:
+  // https://github.com/EdgeApp/edge-exchange-plugins/issues/563
+  it.skip('does not report a failed asset list as an unsupported pair', async function () {
+    const error = await getQuoteError(
+      makeFreshPlugin(
+        makeFakeOpts(
+          makeFakeFetch(() => ({ status: 503, body: 'Try later' })),
+          INIT_OPTIONS
+        )
+      ).fetchSwapQuote(makeUsdcToBtcRequest('from'), undefined, {
+        infoPayload: {}
+      })
+    )
+    assert.notEqual(error.name, 'SwapCurrencyError')
+  })
+
+  // Skipped until this is fixed:
+  // https://github.com/EdgeApp/edge-exchange-plugins/issues/564
+  it.skip('quotes MAX when only the network fee is above the maximum', async function () {
+    const quote = await quoteWith(
+      makeOrderRoute(makeOrder({ amountExpectedFrom: '3.08882572' })),
+      makeMaxBtcToEthRequest(undefined, '308882572')
+    )
+    assert.equal(quote.fromNativeAmount, '308882572')
   })
 })
