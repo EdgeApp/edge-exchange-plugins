@@ -6,7 +6,7 @@ import {
   EdgeSwapInfo,
   EdgeTokenId
 } from 'edge-core-js/types'
-import { describe, it } from 'mocha'
+import { afterEach, describe, it } from 'mocha'
 
 import { makeMayaProtocolPlugin } from '../src/swap/defi/thorchain/mayaprotocol'
 import { makeThorchainPlugin } from '../src/swap/defi/thorchain/thorchain'
@@ -16,7 +16,7 @@ import {
   getPool,
   isProviderNativeDeposit
 } from '../src/swap/defi/thorchain/thorchainCommon'
-import { EdgeSwapRequestPlugin } from '../src/swap/types'
+import { EdgeSwapRequestPlugin, MakeTxParams } from '../src/swap/types'
 import { DEFAULT_INFO_SERVERS } from '../src/util/edgeServers'
 import {
   assertInfoCachedPerList,
@@ -29,7 +29,21 @@ import {
   runQuote,
   THORCHAIN_INFO
 } from './fakeEdgeServers'
-import { makeBtcToEthRequest } from './fakeSwapWallets'
+import {
+  makeBtcToEthRequest,
+  makeFakeWallet as makeFakeSwapWallet
+} from './fakeSwapWallets'
+import {
+  assertNoUnexpectedRequests,
+  getQuery,
+  makeFakeFetch,
+  makeFakeOpts,
+  ReplyRoute,
+  routeInfoServer,
+  SentRequest
+} from './recordedReplies'
+// Recorded on 2026-12-18 and trimmed to the rows used:
+import mayaReplies from './recordedReplies/mayaprotocol.json'
 
 const mayaSwapInfo: EdgeSwapInfo = {
   pluginId: 'mayaprotocol',
@@ -457,5 +471,86 @@ describe('mayaprotocol reads its info servers from init options', function () {
       mayaUris.some(uri => uri.includes('midgard-maya')),
       ended
     )
+  })
+})
+
+describe('mayaprotocol', function () {
+  afterEach(assertNoUnexpectedRequests)
+
+  it('#790158 quotes CACAO to BTC with no false below-minimum error', async function () {
+    const route: ReplyRoute = uri => {
+      const { pathname, searchParams } = new URL(uri)
+      if (pathname.endsWith('/inbound_addresses')) {
+        return mayaReplies.inboundAddresses
+      }
+      if (pathname.endsWith('/v2/pools')) return mayaReplies.pools
+      if (pathname.endsWith('/quote/swap')) {
+        return searchParams.get('streaming_quantity') === '1'
+          ? mayaReplies.quoteCacaoToBtc
+          : mayaReplies.quoteCacaoToBtcStreaming
+      }
+      return routeInfoServer(uri)
+    }
+    const sent: SentRequest[] = []
+    const makeTxLog: MakeTxParams[] = []
+    // The published example address the quotes were recorded with:
+    const bitcoinAddress = 'bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh'
+    const quote = await makeMayaProtocolPlugin(
+      makeFakeOpts(makeFakeFetch(route, sent), {})
+    ).fetchSwapQuote(
+      {
+        fromWallet: makeFakeSwapWallet(
+          'mayachain',
+          'CACAO',
+          'maya1testrefundaddress',
+          '10000000000',
+          { makeTxLog }
+        ),
+        fromTokenId: null,
+        toWallet: makeFakeSwapWallet(
+          'bitcoin',
+          'BTC',
+          bitcoinAddress,
+          '100000000'
+        ),
+        toTokenId: null,
+        nativeAmount: '431560000000000',
+        quoteFor: 'from'
+      },
+      undefined,
+      { infoPayload: {} }
+    )
+
+    // Mayanode takes CACAO in its own 10 decimals. Scaling the amount to the
+    // usual 8 caused the false below-minimum error. The recorded replies do not
+    // depend on the amount, so only this assertion catches that. The plugin
+    // asks twice, without and with streaming.
+    const quoteRequests = sent.filter(({ uri }) => uri.includes('/quote/swap?'))
+    assert.equal(quoteRequests.length, 2)
+    for (const request of quoteRequests) {
+      assert.deepInclude(getQuery(request), {
+        from_asset: 'MAYA.CACAO',
+        to_asset: 'BTC.BTC',
+        amount: '431560000000000',
+        destination: bitcoinAddress
+      })
+    }
+    assert.equal(quote.fromNativeAmount, '431560000000000')
+    // The streaming reply, which pays more than the other's 6749755:
+    assert.equal(quote.toNativeAmount, '6786566')
+
+    assert.equal(makeTxLog.length, 1)
+    const [params] = makeTxLog
+    if (params.type !== 'MakeTxDeposit') {
+      assert.fail(`unexpected ${params.type}`)
+    }
+    assert.deepEqual(params.assets, [
+      {
+        amount: '431560000000000',
+        asset: 'MAYA.CACAO',
+        decimals: '10000000000'
+      }
+    ])
+    assert.equal(params.memo, mayaReplies.quoteCacaoToBtcStreaming.body.memo)
   })
 })

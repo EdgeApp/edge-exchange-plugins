@@ -117,8 +117,10 @@ const makeTokenRequest = (): EdgeSwapRequest => {
     ETH_ADDRESS,
     '1000000000000000000',
     {
-      [USDT]: makeFakeToken('USDT', `0x${USDT}`, '1000000'),
-      [DAI]: makeFakeToken('DAI', `0x${DAI}`, '1000000000000000000')
+      tokens: {
+        [USDT]: makeFakeToken('USDT', `0x${USDT}`, '1000000'),
+        [DAI]: makeFakeToken('DAI', `0x${DAI}`, '1000000000000000000')
+      }
     }
   )
   return {

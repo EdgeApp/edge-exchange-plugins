@@ -1,0 +1,98 @@
+{
+  "inboundAddresses": {
+    "status": 200,
+    "body": [
+      {
+        "chain": "BTC",
+        "pub_key": "mayapub1addwnpepqg23aru50fek4rkyxzh6dnxesw2fl4jjl3vuz3r6ytqffrv79shjsm28zt8",
+        "address": "bc1q3vzsznvqjsdlrdplfd2q4x5eqjy0jt30f5y4qz",
+        "halted": false,
+        "observed_fee_rate": "1",
+        "gas_rate": "1",
+        "gas_rate_units": "satsperbyte",
+        "outbound_tx_size": "1000",
+        "outbound_fee": "494",
+        "dust_threshold": "10000"
+      }
+    ]
+  },
+  "pools": {
+    "status": 200,
+    "body": [
+      {
+        "annualPercentageRate": "0.06052467177208243",
+        "asset": "BTC.BTC",
+        "assetDepth": "2088580395",
+        "assetPrice": "631988.5390491043",
+        "assetPriceUSD": "49093.496231288016",
+        "earnings": "297847988537377",
+        "earningsAnnualAsPercentOfDepth": "0.05883003417716444",
+        "liquidityUnits": "111978421738857506",
+        "nativeDecimal": "8",
+        "poolAPY": "0.06052467177208243",
+        "runeDepth": "131995887252265125",
+        "saversAPR": "0",
+        "saversDepth": "63929410",
+        "saversUnits": "63701582",
+        "status": "available",
+        "synthSupply": "2105839",
+        "synthUnits": "56480341079020",
+        "totalCollateral": "0",
+        "totalDebtTor": "0",
+        "units": "112034902079936526",
+        "volume24h": "1072958881760874"
+      }
+    ]
+  },
+  "quoteCacaoToBtc": {
+    "status": 200,
+    "body": {
+      "outbound_delay_blocks": 4,
+      "outbound_delay_seconds": 24,
+      "fees": {
+        "asset": "BTC.BTC",
+        "affiliate": "33921",
+        "outbound": "494",
+        "liquidity": "22180",
+        "total": "56595",
+        "slippage_bps": 32,
+        "total_bps": 82
+      },
+      "expiry": 1797610072,
+      "warning": "Do not cache this response. Do not send funds after the expiry.",
+      "notes": "Broadcast a MsgDeposit to the MAYAChain network with the appropriate memo. Do not use multi-in, multi-out transactions.",
+      "recommended_min_amount_in": "800000000000",
+      "memo": "=:BTC.BTC:bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh:0/1/1:ej:50",
+      "expected_amount_out": "6749755",
+      "max_streaming_quantity": 6,
+      "streaming_swap_blocks": 0,
+      "total_swap_seconds": 24
+    }
+  },
+  "quoteCacaoToBtcStreaming": {
+    "status": 200,
+    "body": {
+      "outbound_delay_blocks": 4,
+      "outbound_delay_seconds": 24,
+      "fees": {
+        "asset": "BTC.BTC",
+        "affiliate": "34106",
+        "outbound": "494",
+        "liquidity": "3714",
+        "total": "38314",
+        "slippage_bps": 10,
+        "total_bps": 55
+      },
+      "expiry": 1797610073,
+      "warning": "Do not cache this response. Do not send funds after the expiry.",
+      "notes": "Broadcast a MsgDeposit to the MAYAChain network with the appropriate memo. Do not use multi-in, multi-out transactions.",
+      "recommended_min_amount_in": "800000000000",
+      "memo": "=:BTC.BTC:bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh:0/10/6:ej:50",
+      "expected_amount_out": "6786566",
+      "max_streaming_quantity": 6,
+      "streaming_swap_blocks": 50,
+      "streaming_swap_seconds": 300,
+      "total_swap_seconds": 300
+    }
+  }
+}

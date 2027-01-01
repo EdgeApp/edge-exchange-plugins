@@ -1,0 +1,111 @@
+{
+  "chainBitcoin": {
+    "status": 200,
+    "body": {
+      "chain": {
+        "id": "0",
+        "type": "BITCOIN",
+        "bridge_address": "1E3TeJbW5iy6b2YLF427Za4HTaYQ3yFSUK",
+        "operator": "1E3TeJbW5iy6b2YLF427Za4HTaYQ3yFSUK",
+        "confirmations": 6,
+        "name": "Bitcoin"
+      }
+    }
+  },
+  "chainZano": {
+    "status": 200,
+    "body": {
+      "chain": {
+        "id": "2",
+        "type": "ZANO",
+        "bridge_address": "ZxCpqamVsiihFtmK7fQMRWaMXYa2empsNAmgxnxBRB1TGBnVr25RJeyYYeNNkvvyMDfWFH8bC1FfJ2vvCQzwvPdW1CdatDFoa",
+        "operator": "ZxCpqamVsiihFtmK7fQMRWaMXYa2empsNAmgxnxBRB1TGBnVr25RJeyYYeNNkvvyMDfWFH8bC1FfJ2vvCQzwvPdW1CdatDFoa",
+        "confirmations": 10,
+        "name": "Zano"
+      }
+    }
+  },
+  "tokens": {
+    "status": 200,
+    "body": {
+      "tokens": [
+        {
+          "id": "2",
+          "metadata": {
+            "name": "ETH",
+            "symbol": "ETH",
+            "uri": "https://ipfs.obscura.art/file/QmXaeURdHVszjDuGCwM7DauTjaASfm8qBZYzETM5ehq7MD",
+            "dex_name": "eth"
+          },
+          "info": [
+            {
+              "address": "0xF253602fa182D491f5c0e5C4A3DAE10Ea5E4e6B0",
+              "decimals": "18",
+              "chain_id": "13441",
+              "token_id": "2",
+              "is_wrapped": true,
+              "min_withdrawal_amount": "4900000000000000",
+              "commission_rate": "0.003",
+              "max_withdrawal_amount": "775416204647844730"
+            },
+            {
+              "address": "0x0000000000000000000000000000000000000000",
+              "decimals": "18",
+              "chain_id": "1",
+              "token_id": "2",
+              "is_wrapped": false,
+              "min_withdrawal_amount": "49000000000",
+              "commission_rate": "0.003",
+              "max_withdrawal_amount": "775416204647844730"
+            },
+            {
+              "address": "93da681503353509367e241cda3234299dedbbad9ec851de31e900490807bf0c",
+              "decimals": "6",
+              "chain_id": "2",
+              "token_id": "2",
+              "is_wrapped": true,
+              "min_withdrawal_amount": "4900",
+              "commission_rate": "0.003",
+              "max_withdrawal_amount": "77541620"
+            }
+          ]
+        },
+        {
+          "id": "7",
+          "metadata": {
+            "name": "BTC",
+            "symbol": "BTC",
+            "uri": "https://ipfs.obscura.art/file/QmakXxju1QsJ2k9PFYjXoWzEfFPm8yoW3ix4cTiTQEJjYB",
+            "dex_name": ""
+          },
+          "info": [
+            {
+              "address": "0x0000000000000000000000000000000000000000",
+              "decimals": "8",
+              "chain_id": "0",
+              "token_id": "7",
+              "is_wrapped": false,
+              "min_withdrawal_amount": "18000",
+              "commission_rate": "0.003",
+              "max_withdrawal_amount": "100000000"
+            },
+            {
+              "address": "040a180aca4194a158c17945dd115db42086f6f074c1f77838621a4927fffa91",
+              "decimals": "8",
+              "chain_id": "2",
+              "token_id": "7",
+              "is_wrapped": true,
+              "min_withdrawal_amount": "18000",
+              "commission_rate": "0.003",
+              "max_withdrawal_amount": "100000000"
+            }
+          ]
+        }
+      ],
+      "pagination": {
+        "next_key": null,
+        "total": "10"
+      }
+    }
+  }
+}

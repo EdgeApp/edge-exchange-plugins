@@ -92,7 +92,7 @@ const makeFakeWallet = (opts: FakeWalletOpts): EdgeCurrencyWallet => {
     currencyCode,
     address,
     multiplier,
-    allTokens
+    { tokens: allTokens }
   )
   return ({
     ...wallet,
